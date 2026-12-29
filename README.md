@@ -8,10 +8,10 @@ A private site for testing the Claude brain. It sends no real texts, emails or c
 | safety.js | The fixed safety messages. A qualified person must approve them before real customers |
 | engine.js | The shared rules: statuses, holds, fees, approvals, backup, follow-up, activity log |
 | brain.js | The job description Claude reads, and the tools it can ask for |
-| conversations.js | The 58 test conversations |
+| conversations.js | The 60 test conversations |
 | worker.js, page.html | The site |
 | wrangler.jsonc, package.json | Cloudflare settings |
-| engine.test.mjs | 27 checks of the rules. Run with: node --test |
+| engine.test.mjs | 29 checks of the rules. Run with: node --test |
 
 Secrets to add in Cloudflare: ANTHROPIC_API_KEY and INVITE_CODES (separate codes with commas, 8 or more characters each).
 Each code gets its own separate business. Never put a key in these files.

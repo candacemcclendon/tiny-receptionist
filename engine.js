@@ -155,7 +155,7 @@ export class Engine {
     if (b && b.status !== 'awaiting_deposit') return { error: 'That time is no longer being held, so nothing was charged.' }; p.status = 'paid'; this.db.put('pay', p); this.log('payment', `Test payment of ${money(p.amount)}: ${p.what}`, 'customer', { caseId }); this.notify(this.s.owner, `${this.case(caseId).name || 'A customer'} paid ${money(p.amount)}. ${p.what}.`);
     if (b) this.confirm(b, 'app'); else this.say(caseId, `Got it, thank you! Your ${money(p.amount)} payment came through.`, { kind: 'status' }); return { ok: true };
   }
-  billing(caseId, amount, what) { const c = this.case(caseId); if (!c || c.ended || !(amount > 0 && amount < 100000)) return { error: 'Tell me who, how much, and what it is for.' }; this.askPay(caseId, amount, clip(what, 100) || 'Payment', null, `Here's your payment link from ${this.s.owner} for ${clip(what, 100) || 'the work'}.`); return { ok: true }; }
+  billing(caseId, amount, what) { const c = this.case(caseId); if (!c || c.ended || !(amount > 0 && amount < 100000)) return { error: 'Tell me who, how much, and what it is for.' }; this.askPay(caseId, amount, clip(what, 100) || 'Payment', null, `Here's the ${money(amount)} payment for ${clip(what, 100) || 'the work'}. You can take care of it right here whenever you're ready.`); return { ok: true }; }
 
   /* quotes */
   quote(caseId, amount, work, minutes) {
@@ -170,13 +170,18 @@ export class Engine {
     return { ok: true, quote_id: q.id, note: yes ? 'Accepted. Now offer a time. Use the quote id as the service in check_openings and hold_time.' : 'They said no. Be gracious, and ask if anything would help.' };
   }
 
+  cancelPay(id) { const p = this.db.get('pay', id); if (!p || p.status !== 'waiting') return { error: 'That payment is no longer waiting.' }; if (p.bookingId) return { error: 'That deposit belongs to a booking. Cancel the booking instead.' }; p.status = 'void'; this.db.put('pay', p); this.log('payment', `Canceled the request for ${money(p.amount)}: ${p.what}`, 'owner', { caseId: p.caseId }); this.say(p.caseId, `You can ignore the ${money(p.amount)} payment I sent for ${p.what}. It's been canceled, so there's nothing to pay.`, { kind: 'status' }); return { ok: true }; }
+  refunded(id) { const p = this.db.get('pay', id); if (!p || p.status !== 'refund_review') return { error: 'That payment is not waiting on a refund.' }; p.status = 'refunded'; this.db.put('pay', p); this.log('payment', `Marked ${money(p.amount)} as refunded: ${p.what}`, 'owner', { caseId: p.caseId }); this.say(p.caseId, `${this.s.owner} refunded your ${money(p.amount)}.`, { kind: 'status' }); return { ok: true }; }
+  callsMissed() { const say = m => { const c = m.caseId && this.case(m.caseId); if (m.result === 'off') return ['Not texted. Texting back is off', 'void']; if (m.result === 'optout' || c?.optOut) return ['Asked for no more texts', 'void']; const b = this.bookings(b => b.caseId === m.caseId).at(-1); if (b && ['confirmed', 'completed', 'awaiting_approval', 'awaiting_deposit'].includes(b.status)) return [b.status === 'confirmed' ? 'Booked' : LABEL[b.status], b.status]; if (m.result === 'again') return ['Called again. Already texted today', 'void']; return c?.turn ? ['They answered my text', 'paid'] : ['Texted back, no answer yet', 'waiting']; };
+    return this.db.all('miss').slice(-30).reverse().map(m => { const c = m.caseId && this.case(m.caseId), [status, tone] = say(m); return { id: m.id, caseId: m.caseId, name: c?.name || '', phone: m.phone, about: c?.problem || '', at: this.when(m.at), status, tone, open: !!c && !c.optOut && !c.ended }; }); }
+
   /* missed calls */
   missedCall(phone) {
-    const n = String(phone || '').replace(/\D/g, '').slice(-10), s = this.s; if (n.length !== 10) return { error: 'That is not a phone number.' }; const p = n.replace(/(...)(...)(....)/, '$1-$2-$3'), same = this.db.all('case').filter(c => c.phone === p);
-    this.log('missed_call', `Missed a call from ${p}`, 'app'); if (!s.missed.on) return { error: 'Missed-call texts are turned off.' }; if (same.some(c => c.optOut)) return { error: 'That person asked for no more messages, so I sent nothing.' };
-    if (same.some(c => c.missedAt && this.now() - c.missedAt < 1440 * MIN)) return { error: 'I already texted that number today, so I did not send another.' };
+    const n = String(phone || '').replace(/\D/g, '').slice(-10), s = this.s; if (n.length !== 10) return { error: 'That is not a phone number.' }; const p = n.replace(/(...)(...)(....)/, '$1-$2-$3'), same = this.db.all('case').filter(c => c.phone === p), rec = (result, caseId) => this.db.put('miss', { id: this.id('M'), at: this.now(), phone: p, result, caseId: caseId || null });
+    this.log('missed_call', `Missed a call from ${p}`, 'app'); if (!s.missed.on) { rec('off'); return { error: 'Texting back is turned off, so I only wrote the call down.' }; } if (same.some(c => c.optOut)) { rec('optout'); return { error: 'That person asked for no more messages, so I sent nothing.' }; }
+    const recent = same.find(c => c.missedAt && this.now() - c.missedAt < 1440 * MIN); if (recent) { rec('again', recent.id); return { error: 'I already texted that number today, so I did not send another.' }; }
     const c = this.db.put('case', { id: this.id('C'), at: this.now(), turn: 0, name: '', phone: p, address: '', problem: '', okToContact: false, optOut: false, followups: 0, warnings: 0, ended: false, told: [], lastCustomerAt: 0, via: 'text', missedAt: this.now() });
-    this.say(c.id, `Hey, sorry we missed your call! This is the digital receptionist for ${s.business}. What's going on? I can help right here by text. Reply STOP to opt out.`); this.log('missed_text', `Texted ${p} back`, 'app', { caseId: c.id }); return { ok: true, caseId: c.id };
+    this.say(c.id, `Hey, sorry we missed your call! This is the digital receptionist for ${s.business}. What's going on? I can help right here by text. Reply STOP to opt out.`); rec('texted', c.id); this.log('missed_text', `Texted ${p} back`, 'app', { caseId: c.id }); return { ok: true, caseId: c.id };
   }
 
   /* after the job: reviews and reminders */
@@ -231,10 +236,10 @@ export class Engine {
   callOpen(caseId) { return this.db.all('call').find(c => c.open && c.caseId === caseId); }
 
   /* the owner answers, and the receptionist tells the customer */
-  relay(caseId, text, teach) {
+  relay(caseId, text) { // text is already written for the customer, never the owner's raw words
     const c = this.case(caseId), t = clip(text, 600); if (!c || !t) return { error: 'Tell me what to say first.' }; if (c.optOut || c.ended) return { error: 'This customer asked for no more messages, or the chat has ended.' };
-    this.say(caseId, `I heard back from ${this.s.owner}${c.name ? ', ' + c.name : ''}: "${t}"\n\nDoes that help? I'm right here if you want to book or have another question.`, { kind: 'owner_reply' }); this.closeQuestions(caseId);
-    this.log('owner_reply', `Told ${c.name || 'the customer'}: "${t}"`, 'owner', { caseId }); if (teach) { const s = this.s; s.facts.push(t); this.db.put('settings', s); this.log('setting', `Something I should tell customers: ${t}`, 'owner'); } return { ok: true };
+    this.say(caseId, t, { kind: 'owner_reply' }); this.closeQuestions(caseId);
+    this.log('owner_reply', `Told ${c.name || 'the customer'}: "${t}"`, 'owner', { caseId }); return { ok: true };
   }
   promiseCall(caseId, minutes) {
     const c = this.case(caseId), m = +minutes; if (!c?.phone) return { error: "I don't have a phone number for this customer yet." }; if (!(m >= 0 && m <= 2880)) return { error: 'Tell me when you plan to call.' };
@@ -274,11 +279,11 @@ export class Engine {
     const f = this.feesFor(this.now(), true); if (f.length) { this.say(caseId, this.feeNote(f), { kind: 'fees' }); c.feeTold = true; this.save(c); this.log('fees_shown', f.map(x => `${x.label} ${money(x.amount)}`).join(', '), 'app', { caseId }); }
     return { ok: true, still_needed: this.missing(c), note: `${this.s.owner} has been notified. No visit is confirmed. The app already sent the first steps, so do not repeat them.` };
   }
-  accept(escId, startLocal) {
+  accept(escId, startLocal, deposit = 0) {
     this.tick(); const e = this.db.get('esc', escId), t = this.parse(startLocal); if (!e || !['open', 'unfilled'].includes(e.status)) return { error: 'That request is no longer open.' }; if (!t || t < this.now() - 5 * MIN) return { error: 'Give a time that has not passed.' };
     const old = this.db.get('booking', e.bookingId), by = e.step === 'owner' || e.status === 'unfilled' ? this.s.owner : this.s.backups[e.i].name; let b = old;
     if (b.status !== 'requested') b = { ...old, id: this.id('B'), status: 'requested' };
-    Object.assign(b, { start: t, end: t + 60 * MIN, fees: this.feesFor(t, true), by, holdUntil: this.now() + this.s.offerMinutes * MIN }); this.db.put('booking', b); this.move(b, 'held', by === this.s.owner ? 'owner' : 'backup', `${by} can come`);
+    Object.assign(b, { deposit: deposit > 0 && deposit < 100000 ? deposit : 0, start: t, end: t + 60 * MIN, fees: this.feesFor(t, true), by, holdUntil: this.now() + this.s.offerMinutes * MIN }); this.db.put('booking', b); this.move(b, 'held', by === this.s.owner ? 'owner' : 'backup', `${by} can come`);
     e.status = 'accepted'; this.db.put('esc', e); this.log('escalation', `${by} offered ${this.when(t)}`, by === this.s.owner ? 'owner' : 'backup', { caseId: e.caseId });
     this.showCard(b, `${by} can come ${this.when(t)}. Would you like me to lock that in for you?`); return { ok: true };
   }
