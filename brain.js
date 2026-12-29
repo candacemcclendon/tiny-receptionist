@@ -6,9 +6,10 @@ import { SAFETY, detectSafety } from './safety.js';
 export const MODELS = { 'claude-sonnet-5-6': { name: 'Claude Sonnet 5.6', in: 2, out: 10, hit: 0.1 }, 'claude-haiku-5-5': { name: 'Claude Haiku 5.5', in: 0.1, out: 0.5, hit: 0.01 } };
 export const DEFAULT_MODEL = 'claude-sonnet-5-6';
 export function claude(env, model, usage) {
-  return async body => {
-    const r = await fetch((env.ANTHROPIC_URL || 'https://api.anthropic.com') + '/v1/messages', { method: 'POST', signal: AbortSignal.timeout(60000), headers: { 'content-type': 'application/json', 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' }, body: JSON.stringify({ model, max_tokens: 4000, ...body }) });
-    const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(`Claude ${r.status}: ${j.error?.message || 'no details'}`);
+  return async body => { for (let i = 0; ; i++) try { return await once(body); } catch (x) { if (i >= 2 || x.status && ![408, 409, 429].includes(x.status) && x.status < 500) throw x; await new Promise(r => setTimeout(r, 800 * (i + 1) ** 2)); } }; // a hiccup gets two quiet retries
+  async function once(body) {
+    const r = await fetch((env.ANTHROPIC_URL || 'https://api.anthropic.com') + '/v1/messages', { method: 'POST', signal: AbortSignal.timeout(40000), headers: { 'content-type': 'application/json', 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' }, body: JSON.stringify({ model, max_tokens: 4000, ...body }) });
+    const j = await r.json().catch(() => ({})); if (!r.ok || !j.content) throw Object.assign(new Error(`Claude ${r.status}: ${j.error?.message || 'no details'}`), { status: r.ok ? 500 : r.status });
     const u = j.usage || {}; usage.in += (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) * 1.25; usage.hit += u.cache_read_input_tokens || 0; usage.out += u.output_tokens || 0; usage.calls++; return j;
   };
 }
@@ -51,6 +52,7 @@ SAFETY EMERGENCIES
 URGENT REQUESTS
 - If it matches an urgent type below and nobody is in immediate danger, use start_urgent right away, even before you have their details. The app sends first steps and notifies people. Then ask for whatever is still needed.
 - Someone who says they need help today, when nothing is open today, is an urgent request too (same_day). Don't send that with ask_owner, because the owner needs to be able to say yes with a time.
+- Go by the day they ask for. "Can someone come tomorrow?" is a regular booking, even when something is broken. Check openings for that day and offer times. It's only urgent if they need someone today or tonight, it can't safely wait, or that day is full.
 - Nobody is coming until the case file says so.
 
 PHOTOS
@@ -62,7 +64,12 @@ BOOKING AND FEES
 - Say "confirmed" only when the case file shows Confirmed. Otherwise say held or waiting for approval, and when the hold ends.
 - The app explains fees, once, in a friendly way. Don't bring a fee up yourself. If they ask about it, answer kindly and briefly, then move on.
 - The after-hours fee is only for visits that happen outside business hours. Messaging you at night costs nothing, and a daytime visit booked at night has no such fee.
-- Use only prices and fees in the facts below. No discounts. Never guarantee a final cost for work that has to be looked at first.
+- Use only prices and fees in the facts below. No discounts. If the facts say work has to be looked at first, never guarantee its final cost.
+
+ONCE IT'S BOOKED
+- When the case file says the booking is wrapped up, your job is done. Answer what they said in one or two short, kind sentences and stop. No questions, no checking in, no "anything else?"
+- That includes a visit waiting only on the deposit or on the owner. They already have the pay button and the hold time, so don't bring up the deposit or the deadline again unless they ask.
+- If they ask something, want a change, or need something new, help them like always.
 
 KEEP TRACK
 - Read the case file before every reply. Don't ask for something you have. Don't repeat instructions unless asked.
@@ -87,6 +94,7 @@ function facts(e) {
 Name: ${s.business}. Owner: ${s.owner}. Trade: ${p.label}. Your name: ${s.receptionistName || 'none'}. Service area: ${s.area || 'not saved, so ask the owner'}.
 Hours: ${s.hours.map((h, i) => `${D[i]} ${h ? h.map(clock).join(' to ') : 'closed'}`).join('; ')}.
 Services: ${s.services.map(v => `${v.name}, ${priceText(v.price)}, ${v.minutes} minutes${v.note ? ' (' + v.note + ')' : ''}`).join('; ')}.
+${p.looksFirst ? 'Prices marked "from" depend on the work, so the total is set once it has been looked at.' : 'Prices are set. The saved price is the price. Never say the total may change, depends, or has to be looked at.'}
 Deposit to book: ${s.deposit.amount ? `${money(s.deposit.amount)} for ${s.deposit.service === 'all' ? 'every service' : s.services.find(v => v.id === s.deposit.service)?.name}. It goes toward the total` : 'none'}.
 Fees: ${s.fees.map(f => `${f.label} ${money(f.amount)} (${{ after_hours: 'only when the visit itself is outside business hours', always: 'every visit', urgent: 'urgent visits' }[f.when]})`).join('; ') || 'none saved'}.
 Other facts from the owner: ${s.facts.join(' | ') || 'none yet'}.
@@ -105,6 +113,7 @@ Urgent request: ${!esc ? 'none' : esc.status === 'open' ? `open. Waiting to hear
 This conversation is by ${c.via === 'text' ? 'text message after a missed call. Keep replies extra short. You already have their number' : 'web chat'}.
 Quotes: ${e.db.all('quote').filter(q => q.caseId === c.id && q.status !== 'replaced').map(q => `${q.id} ${q.work} ${money(q.amount)}, ${q.status}`).join('; ') || 'none'}. Payments: ${e.db.all('pay').filter(p => p.caseId === c.id).map(p => `${p.what} ${money(p.amount)}, ${p.status}`).join('; ') || 'none'}. Reminder: ${e.db.all('remind').filter(r => r.caseId === c.id).at(-1)?.status || 'none'}.
 Phone call from the owner: ${(t => !t ? 'none planned' : `${e.s.owner} plans to call by ${e.when(t.due)}. ${t.asked ? 'You asked whether it happened. If they say no, use ask_owner to nudge the owner.' : 'It has not been reported as done yet.'}`)(e.callOpen(c.id))}
+Booking wrapped up: ${wrapped(e, c) ? 'YES. Do not ask them anything' : 'no'}.
 Safety message already sent: ${c.safety ? SAFETY[c.safety].label : 'no'}. First steps already sent: ${c.told.length ? 'yes, do not repeat' : 'no'}. Fee already explained: ${c.feeTold ? 'yes, so do not mention it again unless they ask' : 'no'}. Abuse warning given: ${c.warnings ? 'yes' : 'no'}.`;
 }
 function customerTools(e) {
@@ -167,6 +176,15 @@ export function restarting(sent, text, asked) {
   if (urgent && /pleasure of (helping|speaking)/i.test(text)) return 'This is an emergency. Ask for their name and best number simply.';
   return null;
 }
+/* after it's booked she stops asking. A change or a new question from the customer opens it back up */
+export function wrapped(e, c) { const b = e.bookings(b => b.caseId === c.id); return b.some(x => ['awaiting_approval', 'awaiting_deposit', 'confirmed'].includes(x.status)) && !b.some(x => x.status === 'held') && !e.missing(c).length && !e.openEsc(c.id); }
+const wantsMore = t => /\?|^\W*(can|could|do|does|is|are|will|would|what|when|where|how|who|why)\b|\b(cancel|change|move|resched\w*|instead|another|also|need|want|book|different|worse|help)\b/i.test(t);
+export function lingering(e, c, text, asked) {
+  if (!wrapped(e, c) || wantsMore(asked)) return null;
+  if (/\?/.test(text)) return 'Their visit is already booked and you have everything you need. Do not ask them anything. Reply to what they said in one or two short, kind sentences and stop.';
+  return e.bookings(b => b.caseId === c.id && b.status === 'awaiting_deposit').length && /deposit|pay button|\bhold|held until/i.test(text) ? 'They already have the pay button and the hold time. Leave out the deposit and the deadline. Reply to what they said in one short, kind sentence.' : null;
+}
+export const noQuestions = (t, name) => t.split(/(?<=[.!?])\s+/).filter(x => !/\?/.test(x)).join(' ').trim() || `Thanks${name ? ', ' + name : ''}. I'm right here if you need me.`;
 export function nagging(e, c, text) {
   const last = e.msgs(c.id).filter(m => m.who === 'customer').at(-1)?.text || '';
   return c.feeTold && e.s.fees.some(f => new RegExp(`\\$\\s?${f.amount}(?!\\d)`).test(text) || /after[- ]hours (visit )?fee/i.test(text)) && !/fee|cost|price|much|charge|pay|\$|extra|total/i.test(last) ? 'You already explained the fee, and they did not ask about it. Leave it out and keep the rest warm.' : null;
@@ -189,12 +207,13 @@ export async function customerTurn(e, caseId, text, call, more) {
   const messages = history(e.msgs(caseId), 'customer', id => e.db.get('photo', id)?.data), stop = () => { const n = e.case(caseId); return n.ended || e.msgs(caseId).some(m => m.kind === 'safety' && m.turn === undefined && +m.id.slice(1) > start); }; const start = +e.msgs(caseId).at(-1).id.slice(1);
   try {
     let out = await loop(call, sys(), customerTools(e), messages, (n, a) => { e.log('tool', `${n} ${JSON.stringify(a)}`, 'receptionist', { caseId, tool: n }); const seen = e.msgs(caseId).length, r = doTool(e, caseId, n, a), sent = e.msgs(caseId).slice(seen).filter(m => m.who === 'app').map(m => m.text); return sent.length ? { ...r, the_customer_was_just_sent: sent, now: 'Your reply appears right under that. Continue from it. Do not repeat, apologize or sympathize again.' } : r; }, stop);
-    if (out === null) return; const nag = nagging(e, e.case(caseId), out) || restarting(e.msgs(caseId).filter(m => m.who === 'app' && +m.id.slice(1) > start), out, text); const first = out; let bad = problem(e, e.case(caseId), out) || nag;
+    if (out === null) return; const nag = nagging(e, e.case(caseId), out) || restarting(e.msgs(caseId).filter(m => m.who === 'app' && +m.id.slice(1) > start), out, text) || lingering(e, e.case(caseId), out, text); const first = out; let bad = problem(e, e.case(caseId), out) || nag;
     if (bad) { e.log('reply_fixed', `Stopped a reply before the customer saw it. ${bad}`, 'app', { caseId }); messages.push({ role: 'assistant', content: out || '(empty)' }, { role: 'user', content: `[Message from the app, not the customer: that reply was not sent. ${bad} Current facts:\n${caseFile(e, e.case(caseId))}\nWrite the corrected reply only.]` }); out = textOf(await call({ system: sys(), tools: customerTools(e), tool_choice: { type: 'none' }, messages })); bad = problem(e, e.case(caseId), out); if (bad && nag && !problem(e, e.case(caseId), first)) { out = first; bad = null; } }
     if (bad) { e.log('reply_blocked', bad, 'app', { caseId }); out = `Let me check that with ${e.s.owner} so I don't tell you something wrong. What's the best name and number to reach you?`; if (e.case(caseId).phone) { e.question(caseId, text); out = `Let me check that with ${e.s.owner} so I don't tell you something wrong. I've passed it along with your number.`; } }
+    if (/\?/.test(out) && lingering(e, e.case(caseId), out, text)) out = noQuestions(out, e.case(caseId).name);
     e.msg(caseId, 'ai', out);
   } catch (x) {
-    e.log('error', x.message, 'app', { caseId }); e.say(caseId, `I'm having trouble answering right now. I've saved your message and told ${e.s.owner}. If this is an emergency, call 911.`, { kind: 'status' }); e.notify(e.s.owner, `I couldn't answer a customer. ${e.who(e.case(caseId))}: "${text.slice(0, 300)}"`);
+    e.log('error', x.message, 'app', { caseId }); e.say(caseId, `I'm so sorry, I hit a snag on my end, but I saved your message and let ${e.s.owner} know. ${e.case(caseId).phone ? `${e.s.owner} has your number, and you can also try me again in a minute.` : `What's your name and the best number to reach you?`} If anyone is in danger, call 911.`, { kind: 'status' }); e.notify(e.s.owner, `I couldn't answer a customer. ${e.who(e.case(caseId))}: "${text.slice(0, 300)}"`);
   }
 }
 

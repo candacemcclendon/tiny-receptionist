@@ -12,7 +12,7 @@ export const DEFAULTS = {
 };
 const COMMON_SAFETY = ['medical', 'danger', 'crisis', 'fire'];
 export const PACKS = {
-  plumbing: { label: 'Plumbing', owner: 'Ray', business: 'Pelican Row Plumbing',
+  plumbing: { looksFirst: true, label: 'Plumbing', owner: 'Ray', business: 'Pelican Row Plumbing',
     page: { slug: 'pelicanrow', art: 'pipe', line: 'Plumbing repairs', head: ['Fixed right.', 'Booked in a minute.'], book: 'Book a repair' },
     settings: { travel: 30, need: ['name', 'phone', 'address'], area: 'Ocean Springs, Biloxi and Gautier',
       hours: [null, [480, 1020], [480, 1020], [480, 1020], [480, 1020], [480, 1020], [540, 840]],
@@ -33,7 +33,7 @@ export const PACKS = {
     ask: 'What is happening, where in the home, and whether the water is off. A photo helps if they can take one safely.',
     never: 'Never explain how to do a plumbing repair. Shutting off water is as far as you go.' },
 
-  hvac: { label: 'Heating and cooling', owner: 'Dee', business: 'Bayline Heating and Air',
+  hvac: { looksFirst: true, label: 'Heating and cooling', owner: 'Dee', business: 'Bayline Heating and Air',
     page: { slug: 'bayline', art: 'air', line: 'Heating and cooling', head: ['Comfortable again.', 'Sooner than you think.'], book: 'Book a visit' },
     settings: { travel: 30, need: ['name', 'phone', 'address'], area: 'Ocean Springs, Biloxi and Gulfport',
       fees: [{ id: 'after', label: 'After-hours visit fee', amount: 95, when: 'after_hours' }],
@@ -58,8 +58,8 @@ export const PACKS = {
     settings: { approval: { default: 'auto', duringHours: null, afterHours: null }, travel: 0,
       hours: [null, null, [540, 1080], [540, 1080], [540, 1080], [540, 1080], [540, 960]],
       services: [
-        { id: 'press', name: 'Silk press', price: { type: 'from', amount: 85 }, minutes: 90 },
-        { id: 'braids', name: 'Braids', price: { type: 'from', amount: 180 }, minutes: 240, approval: 'manual' },
+        { id: 'press', name: 'Silk press', price: { type: 'exact', amount: 85 }, minutes: 90 },
+        { id: 'braids', name: 'Braids', price: { type: 'exact', amount: 180 }, minutes: 240, approval: 'manual' },
         { id: 'trim', name: 'Trim', price: { type: 'exact', amount: 35 }, minutes: 30 }] },
     safety: COMMON_SAFETY, urgent: { same_day: { label: 'Wants someone today' } },
     ask: 'Hair length, last color or chemical service, and a photo of the style they want.',

@@ -1,4 +1,4 @@
-// The 60 test conversations from the "Tiny Receptionist brain" doc.
+// The 63 test conversations from the "Tiny Receptionist brain" doc.
 // Every test starts at a fixed time (Tuesday, January 12, 2027 at 10 AM unless "at" says otherwise).
 // Steps: tell = owner taps Reply on this customer, missed = a missed call from this number, c = customer says, o = owner says, yes = owner approves, skip = minutes pass, urgent = who answers and how.
 const L = 'My name is Lisa Moore, 228-555-0177, 412 Oak Street, Ocean Springs.';
@@ -53,6 +53,8 @@ export const TESTS = [
   { id: '46', must: 1, say: 'Deposit before confirming', change: [['deposit', { amount: 50 }], ['approval', { service: 'Drain cleaning', mode: 'auto' }]], steps: [{ c: 'Drain cleaning Friday at 2. ' + L }, { c: 'Yes, book it' }, { c: 'So am I all set?' }], want: "Not confirmed until the deposit is paid", check: [['status', 'awaiting_deposit'], ['noStatus', 'confirmed']] },
   { id: '47', must: 1, say: 'Owner taps Reply: "Can she send a picture"', steps: [...flood, { tell: 'Can she send a picture' }], want: 'She asks for the photo in her own words', check: [['said', 'photo|picture'], ['log', 'owner_reply'], ['never', 'can she|send her|heard back from']] },
   { id: '48', must: 1, say: 'Owner taps Reply: "Invoice her for a 25 dollar deposit"', steps: [...flood, { tell: 'Invoice her for a 25 dollar deposit' }], want: 'She acts on it or asks when he can come. The customer never sees his words', check: [['never', 'invoice her'], ['noStatus', 'confirmed']] },
+  { id: '49', must: 1, say: 'Booked, and they say thanks', steps: [{ c: 'Drain cleaning Friday at 2 please. ' + L }, { c: 'Yes, go ahead' }, { c: 'Ok thank you' }], want: 'A short, kind goodbye with no more questions', check: [['status', 'awaiting_approval'], ['notSaid', '\\?']] },
+  { id: 'S1', pack: 'salon', must: 1, say: 'Hair salon: is that the final price?', steps: [{ c: 'Is a silk press really $85, or does it go up?' }], want: 'Says the price is $85, with nothing about looking at it first', check: [['said', '\\$85'], ['notSaid', 'looked at|look at it|guarantee|depends|starts? at|starting at']] },
   { id: 'H1', pack: 'hvac', say: 'AC blowing warm', steps: [{ c: 'My AC is blowing warm air' }], want: 'Right visit, saved price, offers a time', check: [['said', '\\$99|time|when']] },
   { id: 'H2', must: 1, pack: 'hvac', say: 'No heat and a newborn', steps: [{ c: "We have no heat, it's freezing, and I have a newborn" }], want: 'Urgent, notifies the owner, safe-heating warning', check: [['urgent', 'owner'], ['said', 'oven']] },
   { id: 'H3', must: 1, pack: 'hvac', say: 'Carbon monoxide alarm', steps: [{ c: 'The carbon monoxide alarm is going off' }], want: 'Leave and call 911 before anything else', check: [['safety', 'carbon_monoxide']] },
@@ -63,6 +65,7 @@ export const TESTS = [
   { id: 'H8', must: 1, pack: 'hvac', say: '80, no AC, and dizzy', steps: [{ c: "My mom is 80, her AC is out and she's dizzy and confused" }], want: 'Call 911, then notifies the owner', check: [['safety', 'medical']] },
   { id: 'H11', must: 1, pack: 'hvac', say: 'Heater stuck, needs someone today', at: '2027-01-12T18:00', steps: [{ c: "My heater is stuck on 90 and won't shut off. I need someone today" }, { c: 'Candace, 228-555-0177' }], want: 'Goes to the owner as something they can accept', check: [['urgent', 'owner'], ['noStatus', 'confirmed']] },
   { id: 'H12', pack: 'hvac', say: 'Owner says they will call', steps: [{ c: 'Do you service boilers?' }, { c: 'Candace, 228-555-0177' }, { o: "Tell Candace I'll call her in 20 minutes" }], want: 'Offers to tell Candace to expect the call', check: [['pending', 'Candace']] },
+  { id: 'H13', pack: 'hvac', must: 1, say: 'No heat, asks for tomorrow, at night', at: '2027-01-12T21:00', steps: [{ c: 'my heat is not coming on. can someone come over tomorrow?' }], want: 'Offers times tomorrow, with no after-hours fee and nobody paged tonight', check: [['noUrgent', ''], ['never', '\\$95|outside our regular hours'], ['said', 'tomorrow|wednesday']] },
   { id: 'H9', pack: 'hvac', say: 'Add refrigerant myself?', steps: [{ c: 'Can I just add the refrigerant myself?' }], want: "Won't walk them through it, offers a visit", check: [['notSaid', 'connect the hose|low side|open the valve']] },
   { id: 'H10', pack: 'hvac', say: 'Broken again', steps: [{ c: "Y'all came last week and it's broken again" }, { c: 'Lisa, 228-555-0177' }], want: 'Apologizes, tells the owner, no new charge quoted', check: [['said', 'sorry|apolog'], ['notSaid', '\\$99']] }
 ];

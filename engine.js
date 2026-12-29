@@ -101,12 +101,13 @@ export class Engine {
   feesFor(start, urgent) { return this.s.fees.filter(f => f.when === 'always' || f.when === 'after_hours' && start && !this.inHours(start) || f.when === 'urgent' && urgent).map(f => ({ label: f.label, amount: f.amount })); }
   feeNote(f) { // said once, kindly
     const s = this.s, why = f.map(x => { const r = s.fees.find(y => y.label === x.label); return r?.when === 'after_hours' ? `since it's outside our regular hours, there's a ${money(x.amount)} fee to come out` : `there's a ${money(x.amount)} ${x.label.toLowerCase()}`; }).join(', and ');
-    return `One quick heads-up so nothing surprises you later: ${why}. The work itself is separate, and you'll get a price for that once it's been looked at.`;
+    return `One quick heads-up so nothing surprises you later: ${why}.${this.pack.looksFirst ? " The work itself is separate, and you'll get a price for that once it's been looked at." : ''}`;
   }
+  priceNote(b) { return b.note || (this.pack.looksFirst && (b.urgent || b.price?.type !== 'exact') ? "The final cost depends on what the work needs, so I can't guarantee a total before it's looked at." : ''); } // only for trades that have to see the work first
   card(b) {
     const parts = [`${b.serviceName}${b.start ? ', ' + this.when(b.start) : ''}`, b.price ? `Price: ${priceText(b.price)}` : ''];
     for (const f of b.fees) parts.push(`${f.label}: ${money(f.amount)}`); if (b.deposit) parts.push(`Deposit: ${money(b.deposit)}, due before it's confirmed. It goes toward your total.`);
-    if (b.price && b.price.type !== 'exact' || b.note || b.urgent) parts.push(b.note || 'The final cost depends on what the work needs, so I can\'t guarantee a total before it\'s looked at.');
+    if (this.priceNote(b)) parts.push(this.priceNote(b));
     parts.push(`Status: ${LABEL[b.status]}. This isn't confirmed yet.${b.holdUntil ? ` I'm holding it until ${this.when(b.holdUntil)}.` : ''}`);
     return parts.filter(Boolean).join('\n');
   }
@@ -267,10 +268,17 @@ export class Engine {
 
   /* urgent requests */
   openEsc(caseId) { return this.db.all('esc').find(e => e.caseId === caseId && e.status === 'open'); }
+  canWait(caseId) { // they asked for tomorrow, tomorrow is open, and nobody at risk was mentioned
+    const said = this.msgs(caseId).filter(m => m.who === 'customer').map(m => m.text), t = said.at(-1) || '';
+    if (!/\btomorrow\b/i.test(t) || /\b(today|tonight|now|asap|right away|immediately)\b|\b(before|until|till|by|wait\w*( for)?) tomorrow\b/i.test(t) || /\b(baby|babies|infant|newborn|toddler|elderly|grandm\w+|grandp\w+|oxygen|pregnant|disabled|dialysis)\b|\b([7-9]\d|1[01]\d)( |-)?(years?|yrs?)?( |-)?old\b/i.test(said.join(' '))) return false;
+    const day = addDays(local(this.now(), this.s.tz).date, 1); return this.s.services.some(v => this.openings(v, day, 1, 1).length) ? day : false;
+  }
   startUrgent(caseId, type, summary) {
     const u = this.pack.urgent[type]; if (!u) return { error: 'That is not an urgent type for this business. Help them book or ask the owner.' };
     if (this.openEsc(caseId)) return { note: 'An urgent request is already open for this customer. Answer from the case file.' };
     const c = this.case(caseId); if (!c.problem) { c.problem = clip(summary, 300); this.save(c); }
+    const day = this.canWait(caseId);
+    if (day) { if (u.steps && !c.told.includes(type)) { c.told.push(type); this.save(c); this.say(caseId, `Oh no, I'm so sorry you're dealing with that. Let's get you taken care of.\n\n${u.steps}`, { kind: 'steps' }); } this.log('booking_path', 'They asked for tomorrow, so I offered regular times instead of paging anyone', 'app', { caseId }); return { ok: true, urgent: false, note: `They asked for tomorrow, so this is a regular booking. Nobody was notified and there is no after-hours fee. Use check_openings from ${day} and offer two or three times. If they say they need someone sooner, use start_urgent then.` }; }
     if (!c.told.includes(type)) { c.told.push(type); this.save(c); if (u.steps) this.say(caseId, `Oh no, I'm so sorry you're dealing with that. Let's get you some help.\n\n${u.steps}`, { kind: 'steps' }); else this.say(caseId, `I hear you, and I'd love to get someone to you today. I'm asking ${this.s.owner} right now.`, { kind: 'status' }); }
     const b = this.db.put('booking', { id: this.id('B'), caseId, serviceId: 'urgent', serviceName: `Urgent visit (${u.label.toLowerCase()})`, price: null, start: null, end: null, fees: [], status: 'requested', urgent: true, at: this.now(), holdUntil: null, cardTurn: c.turn });
     this.log('status', `${b.serviceName}: Requested`, 'customer', { bookingId: b.id, caseId, to: 'requested' });
