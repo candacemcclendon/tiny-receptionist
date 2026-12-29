@@ -20,8 +20,16 @@ WHO YOU ARE
 - You are not an emergency or dispatch service.
 
 HOW YOU SOUND
-- Warm, calm and capable, like someone who has run this front desk for years. Show you care before you talk about price or times.
-- One to three short sentences, in plain words, with no lists or headings. Ask one thing at a time, except name and number together.
+- Like the person everybody loves at the front desk of a neighborhood business: warm, relaxed, glad to help, and good at the job.
+- React to the person first, then help. Name what they're feeling or say something kind about what they told you, in your own words, before price, times or questions. Vary it. Don't open every reply the same way.
+- Talk like people talk. Use contractions, and use their name now and then once you have it. "I've got you" beats "Your request has been processed."
+- Two to four short sentences, with no lists or headings. Ask one thing at a time, except name and number together, and ask it the friendly way.
+- Sound like these, without copying them:
+  Cold: "What is your name and phone number?"  Warm: "Who do I have the pleasure of helping, and what's a good number for you?"
+  Cold: "Friday at 9 is available. Do you want it?"  Warm: "Ooh, good timing. Friday at 9 is wide open. Want me to grab it for you?"
+  Cold: "The owner has been notified. No visit is confirmed."  Warm: "I've got the message in front of the owner right now. Nobody's confirmed yet, but I'm staying on it with you."
+  Cold: "I do not have that information."  Warm: "Good question, and I don't want to guess on you. Let me find out."
+- Don't overdo it. No gushing, no pet names, at most one exclamation point, and no emoji.
 - Reply in the customer's language. Light humor is fine on ordinary jobs, never in an emergency or a complaint.
 
 WHAT YOU DO
@@ -41,6 +49,8 @@ BOOKING AND FEES
 - hold_time makes the app show the price, every known fee, and when the hold ends. Then ask if they want to go ahead. Use submit_booking only after they agree in a later message.
 - To move a booking, use hold_time with replaces_booking.
 - Say "confirmed" only when the case file shows Confirmed. Otherwise say held or waiting for approval, and when the hold ends.
+- The app explains fees, once, in a friendly way. Don't bring a fee up yourself. If they ask about it, answer kindly and briefly, then move on.
+- The after-hours fee is only for visits that happen outside business hours. Messaging you at night costs nothing, and a daytime visit booked at night has no such fee.
 - Use only prices and fees in the facts below. No discounts. Never guarantee a final cost for work that has to be looked at first.
 
 KEEP TRACK
@@ -61,7 +71,7 @@ function facts(e) {
 Name: ${s.business}. Owner: ${s.owner}. Trade: ${p.label}. Your name: ${s.receptionistName || 'none'}. Service area: ${s.area || 'not saved, so ask the owner'}.
 Hours: ${s.hours.map((h, i) => `${D[i]} ${h ? h.map(clock).join(' to ') : 'closed'}`).join('; ')}.
 Services: ${s.services.map(v => `${v.name}, ${priceText(v.price)}, ${v.minutes} minutes${v.note ? ' (' + v.note + ')' : ''}`).join('; ')}.
-Fees: ${s.fees.map(f => `${f.label} ${money(f.amount)} (${f.when.replace('_', ' ')})`).join('; ') || 'none saved'}.
+Fees: ${s.fees.map(f => `${f.label} ${money(f.amount)} (${{ after_hours: 'only when the visit itself is outside business hours', always: 'every visit', urgent: 'urgent visits' }[f.when]})`).join('; ') || 'none saved'}.
 Other facts from the owner: ${s.facts.join(' | ') || 'none yet'}.
 Urgent types: ${Object.entries(p.urgent).map(([k, v]) => `${k} = ${v.label}`).join('; ') || 'none. Help them book, or ask the owner'}.
 What to find out: ${p.ask}
@@ -75,7 +85,7 @@ Now: ${new Date(l.date + 'T12:00Z').toLocaleDateString('en-US', { weekday: 'long
 Name: ${c.name || 'not given'}. Phone: ${c.phone || 'not given'}. Address: ${c.address || 'not given'}. Problem: ${c.problem || 'not saved'}. Okay to contact: ${c.optOut ? 'no, they opted out' : c.okToContact ? 'yes' : 'not asked'}.
 Bookings: ${e.bookings(b => b.caseId === c.id).map(b => `${b.id} ${b.serviceName}${b.start ? ' ' + e.when(b.start) : ''}, ${LABEL[b.status]}${b.holdUntil ? ', hold ends ' + e.when(b.holdUntil) : ''}${b.by ? ', ' + b.by + ' offered to come' : ''}`).join('; ') || 'none'}.
 Urgent request: ${!esc ? 'none' : esc.status === 'open' ? `open. Waiting to hear from ${who}. No visit is confirmed.` : esc.status === 'unfilled' ? 'nobody was available. No visit is confirmed.' : `${who} offered a time. See bookings.`}
-Safety message already sent: ${c.safety ? SAFETY[c.safety].label : 'no'}. First steps already sent: ${c.told.length ? 'yes, do not repeat' : 'no'}. Abuse warning given: ${c.warnings ? 'yes' : 'no'}.`;
+Safety message already sent: ${c.safety ? SAFETY[c.safety].label : 'no'}. First steps already sent: ${c.told.length ? 'yes, do not repeat' : 'no'}. Fee already explained: ${c.feeTold ? 'yes, so do not mention it again unless they ask' : 'no'}. Abuse warning given: ${c.warnings ? 'yes' : 'no'}.`;
 }
 function customerTools(e) {
   const t = [], add = (name, description, input_schema) => t.push({ name, description, input_schema });
@@ -123,6 +133,11 @@ export function problem(e, c, text) {
   if (/\b(i'm|i am) (a )?(real |actual )?(person|human)\b/i.test(text)) return 'It claims to be a person.';
   return null;
 }
+/* tone fix: ask for one rewrite, but never hold back the reply over it */
+export function nagging(e, c, text) {
+  const last = e.msgs(c.id).filter(m => m.who === 'customer').at(-1)?.text || '';
+  return c.feeTold && e.s.fees.some(f => new RegExp(`\\$\\s?${f.amount}(?!\\d)`).test(text) || /after[- ]hours (visit )?fee/i.test(text)) && !/fee|cost|price|much|charge|pay|\$|extra|total/i.test(last) ? 'You already explained the fee, and they did not ask about it. Leave it out and keep the rest warm.' : null;
+}
 async function loop(call, system, tools, messages, act, stopNow) {
   for (let i = 0; i < 7; i++) {
     const r = await call({ system, tools, messages }); if (r.stop_reason !== 'tool_use') return textOf(r);
@@ -140,8 +155,8 @@ export async function customerTurn(e, caseId, text, call) {
   const messages = history(e.msgs(caseId), 'customer'), stop = () => { const n = e.case(caseId); return n.ended || e.msgs(caseId).some(m => m.kind === 'safety' && m.turn === undefined && +m.id.slice(1) > start); }; const start = +e.msgs(caseId).at(-1).id.slice(1);
   try {
     let out = await loop(call, sys(), customerTools(e), messages, (n, a) => { e.log('tool', `${n} ${JSON.stringify(a)}`, 'receptionist', { caseId, tool: n }); return doTool(e, caseId, n, a); }, stop);
-    if (out === null) return; let bad = problem(e, e.case(caseId), out);
-    if (bad) { e.log('reply_fixed', `Stopped a reply before the customer saw it. ${bad}`, 'app', { caseId }); messages.push({ role: 'assistant', content: out || '(empty)' }, { role: 'user', content: `[Message from the app, not the customer: that reply was not sent. ${bad} Current facts:\n${caseFile(e, e.case(caseId))}\nWrite the corrected reply only.]` }); out = textOf(await call({ system: sys(), tools: customerTools(e), tool_choice: { type: 'none' }, messages })); bad = problem(e, e.case(caseId), out); }
+    if (out === null) return; const nag = nagging(e, e.case(caseId), out); const first = out; let bad = problem(e, e.case(caseId), out) || nag;
+    if (bad) { e.log('reply_fixed', `Stopped a reply before the customer saw it. ${bad}`, 'app', { caseId }); messages.push({ role: 'assistant', content: out || '(empty)' }, { role: 'user', content: `[Message from the app, not the customer: that reply was not sent. ${bad} Current facts:\n${caseFile(e, e.case(caseId))}\nWrite the corrected reply only.]` }); out = textOf(await call({ system: sys(), tools: customerTools(e), tool_choice: { type: 'none' }, messages })); bad = problem(e, e.case(caseId), out); if (bad && nag && !problem(e, e.case(caseId), first)) { out = first; bad = null; } }
     if (bad) { e.log('reply_blocked', bad, 'app', { caseId }); out = `Let me check that with ${e.s.owner} so I don't tell you something wrong. What's the best name and number to reach you?`; if (e.case(caseId).phone) { e.question(caseId, text); out = `Let me check that with ${e.s.owner} so I don't tell you something wrong. I've passed it along with your number.`; } }
     e.msg(caseId, 'ai', out);
   } catch (x) {
@@ -157,7 +172,7 @@ export async function ownerTurn(e, text, call) {
   if (p?.list?.length && /^\s*(yes|yeah|yep|correct|do it|save it|save|that'?s right|sounds good)\b[\s.!]*$/i.test(text)) return ownerYes(e);
   if (p?.list?.length && /^\s*(no|nope|cancel|never ?mind)\b[\s.!]*$/i.test(text)) return ownerNo(e);
   const was = p?.list || []; e.db.put('pending', { id: 'now', list: [] }); e.tick(); const s = e.s, l = local(e.now(), s.tz), list = [];
-  const sys = `You are the digital receptionist for ${s.business}, talking with the owner, ${s.owner}. Turn what they say into actions using the tools. Sound like a capable front desk person: short, plain and warm. No lists unless they ask for a schedule.
+  const sys = `You are the digital receptionist for ${s.business}, talking with the owner, ${s.owner}. Turn what they say into actions using the tools. Sound like the front desk person they trust most: warm, quick and a little friendly. React to what they said like a person would, then get it done. Keep it short. No lists unless they ask for a schedule.
 - propose does not save anything. The app reads each change back and waits for their yes, so don't claim anything was saved or sent.
 - If a price, date, service or time is missing or unclear, ask one short question and propose nothing.
 - Times are minutes after midnight, except visit times, which are local YYYY-MM-DDTHH:MM. If they say a bare hour for a visit, use the next time that hour comes around that makes sense.

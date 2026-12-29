@@ -12,6 +12,7 @@ export const DEFAULTS = {
 const COMMON_SAFETY = ['medical', 'danger', 'crisis', 'fire'];
 export const PACKS = {
   plumbing: { label: 'Plumbing', owner: 'Ray', business: 'Pelican Row Plumbing',
+    page: { slug: 'pelicanrow', art: 'pipe', line: 'Plumbing repairs', head: ['Fixed right.', 'Booked in a minute.'], book: 'Book a repair' },
     settings: { travel: 30, need: ['name', 'phone', 'address'], area: 'Ocean Springs, Biloxi and Gautier',
       hours: [null, [480, 1020], [480, 1020], [480, 1020], [480, 1020], [480, 1020], [540, 840]],
       fees: [{ id: 'after', label: 'After-hours visit fee', amount: 75, when: 'after_hours' }],
@@ -31,6 +32,7 @@ export const PACKS = {
     never: 'Never explain how to do a plumbing repair. Shutting off water is as far as you go.' },
 
   hvac: { label: 'Heating and cooling', owner: 'Dee', business: 'Bayline Heating and Air',
+    page: { slug: 'bayline', art: 'air', line: 'Heating and cooling', head: ['Comfortable again.', 'Sooner than you think.'], book: 'Book a visit' },
     settings: { travel: 30, need: ['name', 'phone', 'address'], area: 'Ocean Springs, Biloxi and Gulfport',
       fees: [{ id: 'after', label: 'After-hours visit fee', amount: 95, when: 'after_hours' }],
       backups: [{ name: 'Marcus', contact: '228-555-0167', authorized: true }],
@@ -48,6 +50,7 @@ export const PACKS = {
     never: 'Never explain how to open the unit, add refrigerant or do a repair.' },
 
   salon: { label: 'Hair salon (example of adding a trade)', owner: 'Ashley', business: "Ashley's Chair",
+    page: { slug: 'ashleyschair', art: 'chair', line: 'Silk presses, braids and trims', head: ['Your best hair.', 'On your schedule.'], book: 'Book an appointment' },
     settings: { approval: { default: 'auto', duringHours: null, afterHours: null }, travel: 0,
       hours: [null, null, [540, 1080], [540, 1080], [540, 1080], [540, 1080], [540, 960]],
       services: [

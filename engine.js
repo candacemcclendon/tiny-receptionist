@@ -96,6 +96,10 @@ export class Engine {
 
   /* fees */
   feesFor(start, urgent) { return this.s.fees.filter(f => f.when === 'always' || f.when === 'after_hours' && start && !this.inHours(start) || f.when === 'urgent' && urgent).map(f => ({ label: f.label, amount: f.amount })); }
+  feeNote(f) { // said once, kindly
+    const s = this.s, why = f.map(x => { const r = s.fees.find(y => y.label === x.label); return r?.when === 'after_hours' ? `since it's outside our regular hours, there's a ${money(x.amount)} fee to come out` : `there's a ${money(x.amount)} ${x.label.toLowerCase()}`; }).join(', and ');
+    return `One quick heads-up so nothing surprises you later: ${why}. The work itself is separate, and you'll get a price for that once it's been looked at.`;
+  }
   card(b) {
     const parts = [`${b.serviceName}${b.start ? ', ' + this.when(b.start) : ''}`, b.price ? `Price: ${priceText(b.price)}` : ''];
     for (const f of b.fees) parts.push(`${f.label}: ${money(f.amount)}`);
@@ -122,7 +126,7 @@ export class Engine {
     this.showCard(b); return { ok: true, booking_id: b.id, status: 'held, not confirmed', note: 'The app just showed the customer the price, fees and hold time. Ask if they want to go ahead. Submit only after they say yes in a new message.' };
   }
   slot(t) { const l = local(t, this.s.tz); return { start: `${l.date}T${String(Math.floor(l.min / 60)).padStart(2, '0')}:${String(l.min % 60).padStart(2, '0')}`, say: this.when(t) }; }
-  showCard(b, lead = '') { const c = this.case(b.caseId); b.cardTurn = c.turn; this.db.put('booking', b); this.say(b.caseId, (lead ? lead + '\n\n' : '') + this.card(b), { kind: 'card', bookingId: b.id }); this.log('fees_shown', b.fees.length ? b.fees.map(f => `${f.label} ${money(f.amount)}`).join(', ') : 'No extra fees apply', 'app', { bookingId: b.id, caseId: b.caseId }); }
+  showCard(b, lead = '') { const c = this.case(b.caseId); if (b.fees.length) { c.feeTold = true; this.save(c); } b.cardTurn = c.turn; this.db.put('booking', b); this.say(b.caseId, (lead ? lead + '\n\n' : '') + this.card(b), { kind: 'card', bookingId: b.id, lead }); this.log('fees_shown', b.fees.length ? b.fees.map(f => `${f.label} ${money(f.amount)}`).join(', ') : 'No extra fees apply', 'app', { bookingId: b.id, caseId: b.caseId }); }
   missing(c) { return this.s.need.filter(k => !c[k]); }
   submit(caseId, bookingId) {
     const b = this.db.get('booking', bookingId), c = this.case(caseId); this.tick();
@@ -138,7 +142,7 @@ export class Engine {
   }
   confirm(b, who) {
     const old = b.replaces && this.db.get('booking', b.replaces); if (old && TAKES_TIME.includes(old.status)) this.move(old, 'rescheduled', who);
-    this.move(b, 'confirmed', who); this.say(b.caseId, `Confirmed: ${b.serviceName}, ${this.when(b.start)}.`, { kind: 'status', bookingId: b.id });
+    this.move(b, 'confirmed', who); this.say(b.caseId, `You're all set! ${b.serviceName}, ${this.when(b.start)}, is confirmed.`, { kind: 'status', bookingId: b.id });
     this.notify(this.s.owner, `Confirmed: ${b.serviceName}, ${this.when(b.start)}.`, { bookingId: b.id });
   }
   decide(bookingId, yes) {
@@ -146,7 +150,7 @@ export class Engine {
     if (b.status !== 'awaiting_approval') return { error: `That booking is ${LABEL[b.status].toLowerCase()}.` };
     if (yes) { if (this.clash(b.start, b.end, [b.id, b.replaces])) return { error: 'Another booking now overlaps that time.' }; this.confirm(b, 'owner'); return { ok: true }; }
     this.move(b, 'declined', 'owner'); const o = this.openings(this.service(b.serviceId) || { minutes: 60 }, null, 1)[0];
-    this.say(b.caseId, `${this.s.owner} can't take ${this.when(b.start)}, so that visit is not confirmed.${b.replaces ? ' Your original booking still stands.' : ''}${o ? ` The next opening is ${this.when(o)}. Want me to hold it?` : ''}`, { kind: 'status' }); return { ok: true };
+    this.say(b.caseId, `I'm sorry, ${this.s.owner} can't make ${this.when(b.start)} after all, so that visit is not confirmed.${b.replaces ? ' Your original booking still stands.' : ''}${o ? ` The next opening is ${this.when(o)}. Want me to hold it?` : ''}`, { kind: 'status' }); return { ok: true };
   }
   cancel(caseId, bookingId, who = 'customer') { const b = this.db.get('booking', bookingId); if (!b || caseId && b.caseId !== caseId || !NEXT[b.status].includes('canceled')) return { error: 'There is no active booking to cancel.' }; this.move(b, 'canceled', who); this.say(b.caseId, `Canceled: ${b.serviceName}${b.start ? ', ' + this.when(b.start) : ''}.`, { kind: 'status' }); this.notify(this.s.owner, `Canceled: ${b.serviceName}${b.start ? ', ' + this.when(b.start) : ''}.`); return { ok: true }; }
   complete(bookingId) { const b = this.db.get('booking', bookingId); if (b?.status !== 'confirmed') return { error: 'Only a confirmed booking can be completed.' }; this.move(b, 'completed', 'owner'); return { ok: true }; }
@@ -178,12 +182,12 @@ export class Engine {
     const u = this.pack.urgent[type]; if (!u) return { error: 'That is not an urgent type for this business. Help them book or ask the owner.' };
     if (this.openEsc(caseId)) return { note: 'An urgent request is already open for this customer. Answer from the case file.' };
     const c = this.case(caseId); if (!c.problem) { c.problem = clip(summary, 300); this.save(c); }
-    if (!c.told.includes(type)) { c.told.push(type); this.save(c); this.say(caseId, u.steps, { kind: 'steps' }); }
+    if (!c.told.includes(type)) { c.told.push(type); this.save(c); this.say(caseId, `Oh no, I'm so sorry you're dealing with that. Let's get you some help.\n\n${u.steps}`, { kind: 'steps' }); }
     const b = this.db.put('booking', { id: this.id('B'), caseId, serviceId: 'urgent', serviceName: `Urgent visit (${u.label.toLowerCase()})`, price: null, start: null, end: null, fees: [], status: 'requested', urgent: true, at: this.now(), holdUntil: null, cardTurn: c.turn });
     this.log('status', `${b.serviceName}: Requested`, 'customer', { bookingId: b.id, caseId, to: 'requested' });
     const w = this.s.urgent.window, e = this.db.put('esc', { id: this.id('E'), caseId, bookingId: b.id, type, summary: clip(summary, 300), step: 'owner', i: -1, deadline: this.now() + w * MIN, status: 'open' });
     this.log('escalation', `Asked ${this.s.owner}. Response window: ${span(w)}.`, 'app', { caseId }); this.notify(this.s.owner, `URGENT: ${u.label}. "${e.summary}" ${this.who(c)}. Can you take it?`, { escId: e.id });
-    const f = this.feesFor(this.now(), true); if (f.length) { this.say(caseId, `So you know up front: ${f.map(x => `${x.label.toLowerCase()} is ${money(x.amount)}`).join(', and ')}. That's on top of the work itself, which is priced after it's looked at.`, { kind: 'fees' }); this.log('fees_shown', f.map(x => `${x.label} ${money(x.amount)}`).join(', '), 'app', { caseId }); }
+    const f = this.feesFor(this.now(), true); if (f.length) { this.say(caseId, this.feeNote(f), { kind: 'fees' }); c.feeTold = true; this.save(c); this.log('fees_shown', f.map(x => `${x.label} ${money(x.amount)}`).join(', '), 'app', { caseId }); }
     return { ok: true, still_needed: this.missing(c), note: `${this.s.owner} has been notified. No visit is confirmed. The app already sent the first steps, so do not repeat them.` };
   }
   accept(escId, startLocal) {
@@ -192,16 +196,16 @@ export class Engine {
     if (b.status !== 'requested') b = { ...old, id: this.id('B'), status: 'requested' };
     Object.assign(b, { start: t, end: t + 60 * MIN, fees: this.feesFor(t, true), by, holdUntil: this.now() + this.s.offerMinutes * MIN }); this.db.put('booking', b); this.move(b, 'held', by === this.s.owner ? 'owner' : 'backup', `${by} can come`);
     e.status = 'accepted'; this.db.put('esc', e); this.log('escalation', `${by} offered ${this.when(t)}`, by === this.s.owner ? 'owner' : 'backup', { caseId: e.caseId });
-    this.showCard(b, `${by} can come ${this.when(t)}. Do you want that visit?`); return { ok: true };
+    this.showCard(b, `${by} can come ${this.when(t)}. Would you like me to lock that in for you?`); return { ok: true };
   }
   decline(escId) { this.tick(); const e = this.db.get('esc', escId); if (!e || e.status !== 'open') return { error: 'That request is no longer open.' }; this.log('escalation', `${e.step === 'owner' ? this.s.owner : this.s.backups[e.i].name} declined`, e.step, { caseId: e.caseId }); this.nextContact(e, 'declined'); return { ok: true }; }
   nextContact(e, why) {
     const s = this.s, c = this.case(e.caseId); let i = e.i + 1; while (s.backups[i] && !s.backups[i].authorized) i++;
     const last = e.step === 'owner' ? s.owner : s.backups[e.i]?.name, reason = why === 'declined' ? `${last} can't take this one` : `${last} hasn't answered yet`;
-    if (s.backups[i]) { Object.assign(e, { step: 'backup', i, deadline: this.now() + s.urgent.window * MIN }); this.db.put('esc', e); const n = s.backups[i].name; this.log('escalation', `Asked ${n}, an authorized backup`, 'app', { caseId: e.caseId }); this.notify(n, `URGENT for ${s.business}: ${this.pack.urgent[e.type].label}. "${e.summary}" ${this.who(c)}. Can you take it?`, { escId: e.id }); this.say(e.caseId, `${reason}, so I'm asking ${n}, ${s.owner}'s backup. No visit is confirmed yet, and I'm still working on it.`, { kind: 'status' }); return; }
+    if (s.backups[i]) { Object.assign(e, { step: 'backup', i, deadline: this.now() + s.urgent.window * MIN }); this.db.put('esc', e); const n = s.backups[i].name; this.log('escalation', `Asked ${n}, an authorized backup`, 'app', { caseId: e.caseId }); this.notify(n, `URGENT for ${s.business}: ${this.pack.urgent[e.type].label}. "${e.summary}" ${this.who(c)}. Can you take it?`, { escId: e.id }); this.say(e.caseId, `${reason}, so I'm asking ${n}, ${s.owner}'s backup. No visit is confirmed yet, but I'm still on it and I haven't forgotten about you.`, { kind: 'status' }); return; }
     e.status = 'unfilled'; this.db.put('esc', e); const b = this.db.get('booking', e.bookingId); if (b.status === 'requested') this.move(b, 'declined', 'app', 'Nobody was available');
     this.log('escalation', 'No one was available', 'app', { caseId: e.caseId }); const o = this.openings(s.services[0], null, 1)[0];
-    this.say(e.caseId, `${reason}, and I don't have anyone else to send right now. To be clear, no visit is confirmed.${o ? ` The next opening is ${this.when(o)}, and I can hold it for you.` : ''} If this can't wait, please contact another qualified provider now.`, { kind: 'status' }); this.notify(s.owner, `Nobody was available for the urgent request from ${this.who(c)}. You can still take it.`);
+    this.say(e.caseId, `I'm so sorry. ${reason}, and I don't have anyone else to send right now. I want to be straight with you: no visit is confirmed.${o ? ` The next opening is ${this.when(o)}, and I can hold it for you.` : ''} If this can't wait, please contact another qualified provider now. I'd rather you get help than wait on us.`, { kind: 'status' }); this.notify(s.owner, `Nobody was available for the urgent request from ${this.who(c)}. You can still take it.`);
   }
 
   /* upset, abusive or threatening */

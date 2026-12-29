@@ -1,5 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
-import { Engine, LABEL, toMs, clock, local } from './engine.js';
+import { Engine, LABEL, toMs, clock, local, priceText, money, addDays } from './engine.js';
 import { PACKS } from './packs.js';
 import { SAFETY } from './safety.js';
 import { customerTurn, ownerTurn, ownerYes, ownerNo, claude, MODELS, OWNER } from './brain.js';
@@ -13,24 +13,30 @@ class SqlStore { // one private database per business, so nothing can leak betwe
   put(k, o) { if (k === 'log' && this.m.has('log:' + o.id)) throw new Error('The activity log cannot be changed.'); this.m.set(k + ':' + o.id, o); this.sql.exec('INSERT INTO rec (k, id, j) VALUES (?, ?, ?) ON CONFLICT (k, id) DO UPDATE SET j = excluded.j', k, o.id, JSON.stringify(o)); return o; }
   clear() { const keep = this.m.get('meta:main'); this.m.clear(); this.sql.exec("DELETE FROM rec WHERE k != 'meta'"); if (keep) this.m.set('meta:main', keep); }
 }
+function card(e, id) { const b = e.db.get('booking', id); return { title: b.serviceName, when: b.start ? e.when(b.start) : '', price: b.price ? priceText(b.price) : '', fees: b.fees.map(f => ({ label: f.label, amount: money(f.amount) })), note: b.price?.type === 'exact' && !b.note ? '' : b.note || "The final cost depends on what the work needs, so I can't guarantee a total before it's looked at.", status: LABEL[b.status], raw: b.status, until: b.holdUntil ? e.when(b.holdUntil) : '' }; }
+function week(h) { const n = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], g = []; for (const k of [1, 2, 3, 4, 5, 6, 0]) { const v = h[k] ? h[k].map(clock).join(' to ') : '', l = g.at(-1); if (l && l.v === v) l.e = n[k]; else g.push({ a: n[k], e: n[k], v }); } return g.filter(x => x.v).map(x => `${x.a === x.e ? x.a : x.a + ' to ' + x.e}, ${x.v}`); }
+function extras(e) { const t = local(e.now(), e.s.tz).date, end = addDays(t, 7), f = d => new Date(d + 'T12:00Z').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' }); return [...Object.entries(e.s.dayHours).filter(([d]) => d >= t && d < end).map(([d, h]) => `${f(d)}: ${h.map(clock).join(' to ')}`), ...e.s.blocks.filter(b => b.date >= t && b.date < end).map(b => `${f(b.date)}: not available ${clock(b.from)} to ${clock(b.to)}`)]; }
 const DAY = () => new Date().toISOString().slice(0, 10);
 
 export class Business extends DurableObject {
   constructor(ctx, env) { super(ctx, env); this.db = new SqlStore(ctx.storage.sql); this.e = new Engine(this.db, () => Date.now() + (this.db.get('meta', 'main')?.skip || 0)); this.busy = false; if (!this.db.get('settings', 'main')) this.start('plumbing'); }
   meta(x) { const m = { id: 'main', skip: 0, day: DAY(), n: 0, ...this.db.get('meta', 'main'), ...x }; return this.db.put('meta', m); }
-  start(pack) { this.meta({ skip: 0 }); this.e.setup(PACKS[pack] ? pack : 'plumbing'); this.meta({ caseId: this.e.newCase().id }); this.e.msg(OWNER, 'ai', `Hi ${this.e.s.owner}. Tell me what changed, or ask me anything about your day.`); }
+  start(pack) { this.meta({ skip: 0 }); this.e.setup(PACKS[pack] ? pack : 'plumbing'); this.meta({ caseId: this.e.newCase().id }); this.e.msg(OWNER, 'ai', `Hey ${this.e.s.owner}! What can I take off your plate? You can change a price, block off time, or ask me about your day.`); }
   spend() { const m = this.meta({}); const n = m.day === DAY() ? m.n : 0; if (n >= +(this.env.DAILY_LIMIT || 400)) return false; this.meta({ day: DAY(), n: n + 1 }); return true; }
   async wake() { const d = this.e.nextDue(); if (d === null) return this.ctx.storage.deleteAlarm(); await this.ctx.storage.setAlarm(Math.max(Date.now() + 500, d - this.meta({}).skip)); }
   async alarm() { this.e.tick(); await this.wake(); }
   state() {
     const e = this.e, m = this.meta({}), s = e.s, l = local(e.now(), s.tz); e.tick();
     return { pack: s.pack, packs: Object.entries(PACKS).map(([id, p]) => ({ id, label: p.label })), business: s.business, owner: s.owner, now: `${e.when(e.now())}`, skipped: m.skip, ended: e.case(m.caseId).ended,
-      customer: e.msgs(m.caseId).map(x => ({ who: x.who, text: x.text, kind: x.kind, bookingId: x.bookingId })), held: e.bookings(b => b.caseId === m.caseId && b.status === 'held').map(b => b.id),
+      customer: e.msgs(m.caseId).map(x => ({ who: x.who, text: x.text, kind: x.kind, bookingId: x.bookingId, ...(x.kind === 'card' ? { lead: x.lead || '', card: card(e, x.bookingId) } : {}) })), held: e.bookings(b => b.caseId === m.caseId && b.status === 'held').map(b => b.id),
+      page: { ...e.pack.page, area: s.area }, person: (({ name, phone, address }) => ({ name, phone, address }))(e.case(m.caseId)), need: s.need, hello: `Good ${l.min < 720 ? 'morning' : l.min < 1020 ? 'afternoon' : 'evening'}, ${s.owner}.`, date: new Date(l.date + 'T12:00Z').toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' }),
+      helped: this.db.all('case').filter(c => c.turn).length, services: s.services.map(v => ({ name: v.name, price: priceText(v.price), minutes: v.minutes, note: v.note || '' })), hours: week(s.hours), extra: extras(e),
+      customers: this.db.all('case').filter(c => c.name).map(c => ({ name: c.name, phone: c.phone, address: c.address, visits: e.bookings(b => b.caseId === c.id).map(b => `${b.serviceName}${b.start ? ', ' + e.when(b.start) : ''}: ${LABEL[b.status]}`) })), today: e.bookings(b => b.start && ['confirmed', 'awaiting_approval', 'held'].includes(b.status) && local(b.start, s.tz).date === l.date).map(b => b.id),
       ownerChat: e.msgs(OWNER).map(x => ({ who: x.who, text: x.text })), pending: (this.db.get('pending', 'now')?.list || []).map(x => x.d),
       approvals: e.bookings(b => b.status === 'awaiting_approval').map(b => ({ id: b.id, title: `${e.case(b.caseId).name}: ${b.serviceName}`, when: e.when(b.start), who: e.who(e.case(b.caseId)), until: e.when(b.holdUntil) })),
       urgent: this.db.all('esc').filter(x => ['open', 'unfilled'].includes(x.status)).map(x => ({ id: x.id, status: x.status, step: x.step, on: x.step === 'owner' ? s.owner : s.backups[x.i].name, summary: x.summary, label: e.pack.urgent[x.type].label, who: e.who(e.case(x.caseId)), until: x.status === 'open' ? clock(local(x.deadline, s.tz).min) : '' })),
       questions: this.db.all('question').filter(q => q.open).map(q => ({ id: q.id, q: q.q, who: e.who(e.case(q.caseId)) })),
-      bookings: e.bookings().map(b => ({ id: b.id, title: b.serviceName, name: e.case(b.caseId)?.name || 'No name yet', when: b.start ? e.when(b.start) : 'No time set', status: LABEL[b.status], raw: b.status })),
+      bookings: e.bookings().map(b => ({ id: b.id, title: b.serviceName, name: e.case(b.caseId)?.name || 'No name yet', when: b.start ? e.when(b.start) : 'No time set', at: b.start ? clock(local(b.start, s.tz).min) : '', day: b.start ? e.when(b.start).split(' at ')[0] : '', status: LABEL[b.status], raw: b.status })),
       log: this.db.all('log').filter(x => x.type !== 'tool').slice(-150).reverse().map(x => ({ at: e.when(x.at), who: x.who, type: x.type, text: x.text })),
       safety: e.pack.safety.map(k => ({ label: SAFETY[k].label, text: SAFETY[k].text, reviewed: SAFETY[k].reviewed })), left: Math.max(0, +(this.env.DAILY_LIMIT || 400) - (m.day === DAY() ? m.n : 0)) };
   }
@@ -40,7 +46,10 @@ export class Business extends DurableObject {
     let err; const u = { in: 0, out: 0, hit: 0, calls: 0 }, model = MODELS[b.model] ? b.model : 'claude-haiku-5-5';
     try {
       if (needsAI) { this.busy = true; await (b.do === 'chat' ? customerTurn(e, id, text, claude(this.env, model, u)) : ownerTurn(e, text, claude(this.env, model, u))); }
-      else if (b.do === 'submit') { e.heard(id, 'Yes, request this time.'); const r = e.submit(id, b.id); if (r.error) { const miss = e.missing(e.case(id)); e.say(id, miss.length ? `Almost there. I still need your ${miss.join(', ')}.` : r.error); } else if (r.hold_ends) e.say(id, `Thanks. I sent this to ${e.s.owner} for approval. It isn't confirmed yet. I'm holding the time until ${r.hold_ends}.`, { kind: 'status' }); }
+      else if (b.do === 'openings') { const v = e.service(b.service), days = {}; if (!v) return { error: 'That service is no longer offered.' }; for (const t of e.openings(v, null, 200, 14)) { const s = e.slot(t), d = s.say.split(' at ')[0]; (days[d] ||= []).push({ start: s.start, at: s.say.split(' at ')[1] }); } return { days: Object.entries(days).slice(0, 6) }; }
+      else if (b.do === 'book') { const v = e.service(b.service), t = e.parse(b.start); if (!v || !t) return { error: 'Pick a time first.' }; const d = {}; for (const k of e.s.need) d[k] = String(b[k] || '').trim(); const miss = Object.keys(d).filter(k => !d[k]); if (miss.length) return { error: `Please add your ${miss.join(', ')}.` }; if (e.case(id).ended) return { error: 'This chat has ended.' };
+        e.heard(id, `I'd like ${v.name.toLowerCase()} ${e.when(t)}.`); const r = e.details(id, d); if (r.phone_problem) { e.say(id, "I think a digit might be missing from that phone number. Can you check it for me?"); } else { const h = e.hold(id, v.name, b.start); if (h.error) e.say(id, `${h.error}${h.other_openings?.length ? ` I do have ${h.other_openings.slice(0, 3).map(x => x.say).join(', ')}.` : ''} Want one of those instead?`); } }
+      else if (b.do === 'submit') { e.heard(id, 'Yes, request this time.'); const r = e.submit(id, b.id); if (r.error) { const miss = e.missing(e.case(id)); e.say(id, miss.length ? `Almost there! I just need your ${miss.join(', ')} to finish up.` : r.error); } else if (r.hold_ends) e.say(id, `Perfect, I just sent this over to ${e.s.owner}. It isn't confirmed yet, but I'm holding your spot until ${r.hold_ends}, and I'll tell you right here as soon as I hear back.`, { kind: 'status' }); }
       else if (b.do === 'release') e.cancel(id, b.id);
       else if (b.do === 'yes') ownerYes(e); else if (b.do === 'no') ownerNo(e);
       else if (b.do === 'decide') err = e.decide(b.id, !!b.yes).error; else if (b.do === 'complete') err = e.complete(b.id).error; else if (b.do === 'cancel') err = e.cancel(null, b.id, 'owner').error;
