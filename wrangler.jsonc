@@ -1,0 +1,11 @@
+{
+  "name": "tiny-receptionist",
+  "main": "worker.js",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": true,
+  "observability": { "enabled": true },
+  "rules": [{ "type": "Text", "globs": ["**/*.html"], "fallthrough": true }],
+  "durable_objects": { "bindings": [{ "name": "BUSINESS", "class_name": "Business" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Business"] }],
+  "vars": { "DAILY_LIMIT": "400" }
+}
