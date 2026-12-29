@@ -7,6 +7,7 @@ export const DEFAULTS = {
   holdMinutes: 720, holdEndsBeforeStart: 60, offerMinutes: 30, minNotice: 60,
   travel: 0, fees: [], backups: [],
   urgent: { window: 10 }, followup: { max: 1, after: 60 },
+  deposit: { amount: 0, service: 'all' }, reviews: { on: true, link: '', after: 120 }, missed: { on: true }, report: { on: true, dow: 5, min: 1020 },
   need: ['name', 'phone'], facts: [], area: ''
 };
 const COMMON_SAFETY = ['medical', 'danger', 'crisis', 'fire'];
@@ -39,7 +40,7 @@ export const PACKS = {
       backups: [{ name: 'Marcus', contact: '228-555-0167', authorized: true }],
       services: [
         { id: 'diag', name: 'Diagnostic visit', price: { type: 'exact', amount: 99 }, minutes: 60, note: 'Finding the problem. Repairs are priced after the technician sees it.' },
-        { id: 'tune', name: 'Seasonal tune-up', price: { type: 'exact', amount: 129 }, minutes: 60, approval: 'auto' },
+        { id: 'tune', name: 'Seasonal tune-up', price: { type: 'exact', amount: 129 }, minutes: 60, approval: 'auto', remind: 12 },
         { id: 'new', name: 'New system quote', price: { type: 'quote' }, minutes: 60 }] },
     safety: ['carbon_monoxide', 'gas', 'electrical', ...COMMON_SAFETY],
     urgent: {
@@ -65,7 +66,7 @@ export const PACKS = {
     never: 'Never advise on mixing or applying chemicals.' }
 };
 const clone = o => JSON.parse(JSON.stringify(o));
-export function settingsFor(packId) {
+export function settingsFor(packId, blank) {
   const p = PACKS[packId], d = clone(DEFAULTS), s = clone(p.settings);
-  return { ...d, ...s, urgent: { ...d.urgent, ...(s.urgent || {}) }, approval: { ...d.approval, ...(s.approval || {}) }, pack: packId, owner: p.owner, business: p.business };
+  return { ...d, ...s, urgent: { ...d.urgent, ...(s.urgent || {}) }, approval: { ...d.approval, ...(s.approval || {}) }, pack: packId, owner: p.owner, business: p.business, ...(blank ? { owner: 'there', business: 'Your Business', services: [], fees: [], backups: [], facts: [], area: '' } : {}) };
 }

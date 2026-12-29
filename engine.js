@@ -3,14 +3,16 @@ import { PACKS, settingsFor } from './packs.js';
 import { SAFETY, NOT_DISPATCH } from './safety.js';
 
 export const NEXT = {
-  requested: ['held', 'awaiting_approval', 'confirmed', 'declined', 'expired', 'canceled'],
-  held: ['awaiting_approval', 'confirmed', 'declined', 'expired', 'rescheduled', 'canceled'],
-  awaiting_approval: ['confirmed', 'declined', 'expired', 'rescheduled', 'canceled'],
+  requested: ['held', 'awaiting_approval', 'awaiting_deposit', 'confirmed', 'declined', 'expired', 'canceled'],
+  held: ['awaiting_approval', 'awaiting_deposit', 'confirmed', 'declined', 'expired', 'rescheduled', 'canceled'],
+  awaiting_deposit: ['confirmed', 'declined', 'expired', 'rescheduled', 'canceled'],
+  awaiting_approval: ['awaiting_deposit', 'confirmed', 'declined', 'expired', 'rescheduled', 'canceled'],
   confirmed: ['completed', 'rescheduled', 'canceled'],
   declined: [], expired: [], rescheduled: [], canceled: [], completed: []
 };
-export const LABEL = { requested: 'Requested', held: 'Temporarily held', awaiting_approval: 'Awaiting approval', confirmed: 'Confirmed', declined: 'Declined', expired: 'Expired', rescheduled: 'Rescheduled', canceled: 'Canceled', completed: 'Completed' };
-const TAKES_TIME = ['held', 'awaiting_approval', 'confirmed'];
+export const LABEL = { requested: 'Requested', held: 'Temporarily held', awaiting_approval: 'Awaiting approval', awaiting_deposit: 'Awaiting deposit', confirmed: 'Confirmed', declined: 'Declined', expired: 'Expired', rescheduled: 'Rescheduled', canceled: 'Canceled', completed: 'Completed' };
+const HOLDING = ['held', 'awaiting_approval', 'awaiting_deposit'], TAKES_TIME = [...HOLDING, 'confirmed'];
+export const OWNER = 'owner';
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const MIN = 60000;
 
@@ -45,7 +47,7 @@ const clip = (s, n) => String(s ?? '').trim().slice(0, n);
 export class Engine {
   constructor(store, now) { this.db = store; this.clock = now; }
   now() { return this.clock(); }
-  setup(packId) { this.db.clear(); this.db.put('settings', { id: 'main', seq: 0, ...settingsFor(packId) }); this.log('setup', `Set up with the ${PACKS[packId].label} pack`, 'app'); }
+  setup(packId, blank) { this.db.clear(); this.db.put('settings', { id: 'main', seq: 0, ...settingsFor(packId, blank) }); this.db.put('due', { id: 'report', at: this.nextReport() }); this.log('setup', `Set up with the ${PACKS[packId].label} pack`, 'app'); }
   get s() { return this.db.get('settings', 'main'); }
   get pack() { return PACKS[this.s.pack]; }
   id(p) { const s = this.s; s.seq++; this.db.put('settings', s); return p + s.seq; }
@@ -67,14 +69,15 @@ export class Engine {
   msg(caseId, who, text, more = {}) { return this.db.put('msg', { id: this.id('M'), caseId, who, text, at: this.now(), ...more }); }
   say(caseId, text, more = {}) { return this.msg(caseId, 'app', text, more); }
   notify(to, text, more = {}) { this.log('notice', `To ${to}: ${text}`, 'app', more); return this.db.put('notice', { id: this.id('N'), to, text, at: this.now(), ...more }); }
-  heard(caseId, text, more = {}) { const c = this.case(caseId); c.turn++; c.lastCustomerAt = this.now(); this.save(c); this.msg(caseId, 'customer', text, more); this.log('customer_message', text, 'customer', { caseId }); return c; }
+  heard(caseId, text, more = {}) { const c = this.case(caseId); c.turn++; if (c.turn === 1) c.afterHours = !this.inHours(this.now()); c.lastCustomerAt = this.now(); this.save(c); this.msg(caseId, 'customer', text, more); this.log('customer_message', text, 'customer', { caseId }); return c; }
   msgs(caseId) { return this.db.all('msg').filter(m => m.caseId === caseId).sort((a, b) => a.at - b.at || +a.id.slice(1) - +b.id.slice(1)); }
   bookings(f = () => true) { return this.db.all('booking').filter(f).sort((a, b) => (a.start || 0) - (b.start || 0)); }
 
   /* status changes go through here and nowhere else */
   move(b, to, who, why = '') {
     if (!NEXT[b.status].includes(to)) throw new Error(`A ${LABEL[b.status].toLowerCase()} booking can't become ${LABEL[to].toLowerCase()}.`);
-    const from = b.status; b.status = to; if (!['held', 'awaiting_approval'].includes(to)) b.holdUntil = null; this.db.put('booking', b);
+    const from = b.status; b.status = to; if (!HOLDING.includes(to)) b.holdUntil = null; if (to === 'confirmed') b.confirmedAt = this.now(); this.db.put('booking', b);
+    if (['declined', 'expired', 'canceled'].includes(to)) for (const p of this.db.all('pay').filter(p => p.bookingId === b.id)) { if (p.status === 'waiting') p.status = 'void'; else if (p.status === 'paid') { p.status = 'refund_review'; this.notify(this.s.owner, `${this.case(b.caseId).name || 'A customer'} paid a ${money(p.amount)} deposit for a visit that is now ${LABEL[to].toLowerCase()}. Please decide on the refund.`); } this.db.put('pay', p); }
     this.log('status', `${b.serviceName}${b.start ? ' ' + this.when(b.start) : ''}: ${LABEL[from]} to ${LABEL[to]}${why ? '. ' + why : ''}`, who, { bookingId: b.id, caseId: b.caseId, from, to }); return b;
   }
 
@@ -102,7 +105,7 @@ export class Engine {
   }
   card(b) {
     const parts = [`${b.serviceName}${b.start ? ', ' + this.when(b.start) : ''}`, b.price ? `Price: ${priceText(b.price)}` : ''];
-    for (const f of b.fees) parts.push(`${f.label}: ${money(f.amount)}`);
+    for (const f of b.fees) parts.push(`${f.label}: ${money(f.amount)}`); if (b.deposit) parts.push(`Deposit: ${money(b.deposit)}, due before it's confirmed. It goes toward your total.`);
     if (b.price && b.price.type !== 'exact' || b.note || b.urgent) parts.push(b.note || 'The final cost depends on what the work needs, so I can\'t guarantee a total before it\'s looked at.');
     parts.push(`Status: ${LABEL[b.status]}. This isn't confirmed yet.${b.holdUntil ? ` I'm holding it until ${this.when(b.holdUntil)}.` : ''}`);
     return parts.filter(Boolean).join('\n');
@@ -110,17 +113,18 @@ export class Engine {
   approvalFor(b) { const s = this.s, v = this.service(b.serviceId), a = s.approval; return v?.approval || (this.inHours(this.now()) ? a.duringHours : a.afterHours) || a.default; }
 
   /* booking */
+  svcFor(caseId, x) { const q = this.db.get('quote', x); return q && q.caseId === caseId && q.status === 'accepted' ? { id: q.id, name: q.work, minutes: q.minutes, price: { type: 'exact', amount: q.amount }, note: `The price ${this.s.owner} quoted you.` } : this.service(x); }
   hold(caseId, serviceName, startLocal, replaces) {
-    const svc = this.service(serviceName), start = this.parse(startLocal), c = this.case(caseId);
+    const svc = this.svcFor(caseId, serviceName), start = this.parse(startLocal), c = this.case(caseId);
     if (!svc) return { error: 'That is not one of the saved services.' }; if (!start) return { error: 'That date or time is not valid.' };
     const old = replaces ? this.db.get('booking', replaces) : null;
     if (replaces && (!old || old.caseId !== caseId || !TAKES_TIME.includes(old.status))) return { error: 'There is no active booking of theirs to move.' };
     const mine = this.bookings(b => b.caseId === caseId && b.status === 'held' && b.serviceId === svc.id && b.id !== old?.id);
     const except = [...mine.map(b => b.id), old?.id].filter(Boolean);
     if (!this.open(svc, start, except)) return { error: 'That time is not open.', other_openings: this.openings(svc, local(start, this.s.tz).date, 6).map(t => this.slot(t)) };
-    if (this.bookings(b => b.caseId === caseId && ['held', 'awaiting_approval'].includes(b.status) && !except.includes(b.id)).length >= 2) return { error: 'This customer already has two times held.' };
+    if (this.bookings(b => b.caseId === caseId && HOLDING.includes(b.status) && !except.includes(b.id)).length >= 2) return { error: 'This customer already has two times held.' };
     mine.forEach(b => this.move(b, 'canceled', 'receptionist', 'Customer picked another time'));
-    const b = this.db.put('booking', { id: this.id('B'), caseId, serviceId: svc.id, serviceName: svc.name, note: svc.note || '', price: svc.price, start, end: start + svc.minutes * MIN, fees: this.feesFor(start, false), status: 'requested', at: this.now(), replaces: old?.id || null, holdUntil: null, cardTurn: c.turn });
+    const b = this.db.put('booking', { id: this.id('B'), caseId, serviceId: svc.id, serviceName: svc.name, note: svc.note || '', price: svc.price, start, end: start + svc.minutes * MIN, fees: this.feesFor(start, false), deposit: this.s.deposit.amount && ['all', svc.id].includes(this.s.deposit.service) ? this.s.deposit.amount : 0, status: 'requested', at: this.now(), replaces: old?.id || null, holdUntil: null, cardTurn: c.turn });
     this.log('status', `${b.serviceName} ${this.when(start)}: Requested`, 'customer', { bookingId: b.id, caseId, to: 'requested' });
     b.holdUntil = Math.max(this.now() + 15 * MIN, Math.min(this.now() + this.s.holdMinutes * MIN, start - this.s.holdEndsBeforeStart * MIN)); this.move(b, 'held', 'receptionist');
     this.showCard(b); return { ok: true, booking_id: b.id, status: 'held, not confirmed', note: 'The app just showed the customer the price, fees and hold time. Ask if they want to go ahead. Submit only after they say yes in a new message.' };
@@ -135,11 +139,66 @@ export class Engine {
     if (c.turn <= b.cardTurn) return { error: 'The customer has not replied since seeing the price and fees. Ask them first.' };
     const miss = this.missing(c); if (miss.length) return { error: `Still need: ${miss.join(', ')}.` };
     if (this.clash(b.start, b.end, [b.id, b.replaces])) { this.move(b, 'declined', 'app', 'The time was no longer open'); return { error: 'That time was just taken. Offer other openings.' }; }
-    if (b.urgent || this.approvalFor(b) === 'auto') { this.confirm(b, 'app'); return { ok: true, status: 'confirmed' }; }
+    if (b.urgent || this.approvalFor(b) === 'auto') { this.settle(b, 'app'); return { ok: true, status: b.status === 'confirmed' ? 'confirmed' : 'waiting for the deposit, not confirmed. The app just showed them a pay button' }; }
     this.move(b, 'awaiting_approval', 'customer');
-    this.notify(this.s.owner, `${c.name} wants ${b.serviceName}, ${this.when(b.start)}. ${c.phone}${c.address ? ', ' + c.address : ''}. Approve before ${this.when(b.holdUntil)}.`, { bookingId: b.id });
+    this.notify(this.s.owner, `${c.name} wants ${b.serviceName}, ${this.when(b.start)}. ${c.phone}${c.address ? ', ' + c.address : ''}. Approve before ${this.when(b.holdUntil)}. Reply APPROVE or DECLINE.`, { bookingId: b.id });
     return { ok: true, status: 'awaiting approval, not confirmed', hold_ends: this.when(b.holdUntil) };
   }
+  settle(b, who) { // confirm, or ask for the deposit first
+    if (!b.deposit || this.db.all('pay').some(p => p.bookingId === b.id && p.status === 'paid')) return this.confirm(b, who);
+    this.move(b, 'awaiting_deposit', who); b.holdUntil = Math.max(this.now() + 15 * MIN, Math.min(this.now() + 1440 * MIN, b.start - this.s.holdEndsBeforeStart * MIN)); this.db.put('booking', b);
+    this.askPay(b.caseId, b.deposit, `Deposit for ${b.serviceName}`, b.id, `${who === 'owner' ? `Good news, ${this.s.owner} can do ${this.when(b.start)}. ` : ''}Last step: the ${money(b.deposit)} deposit locks in your time, and it goes toward your total. I'm holding your spot until ${this.when(b.holdUntil)}.`);
+  }
+  askPay(caseId, amount, what, bookingId, text) { const p = this.db.put('pay', { id: this.id('Y'), caseId, amount, what, bookingId: bookingId || null, status: 'waiting', at: this.now() }); this.say(caseId, text, { kind: 'pay', payId: p.id }); this.log('payment_asked', `${what}: ${money(amount)}`, 'app', { caseId }); return p; }
+  paid(caseId, payId) { // called only by the payment service, never by the AI
+    this.tick(); const p = this.db.get('pay', payId); if (!p || p.caseId !== caseId || p.status !== 'waiting') return { error: 'That payment link is no longer active.' }; const b = p.bookingId && this.db.get('booking', p.bookingId);
+    if (b && b.status !== 'awaiting_deposit') return { error: 'That time is no longer being held, so nothing was charged.' }; p.status = 'paid'; this.db.put('pay', p); this.log('payment', `Test payment of ${money(p.amount)}: ${p.what}`, 'customer', { caseId }); this.notify(this.s.owner, `${this.case(caseId).name || 'A customer'} paid ${money(p.amount)}. ${p.what}.`);
+    if (b) this.confirm(b, 'app'); else this.say(caseId, `Got it, thank you! Your ${money(p.amount)} payment came through.`, { kind: 'status' }); return { ok: true };
+  }
+  billing(caseId, amount, what) { const c = this.case(caseId); if (!c || c.ended || !(amount > 0 && amount < 100000)) return { error: 'Tell me who, how much, and what it is for.' }; this.askPay(caseId, amount, clip(what, 100) || 'Payment', null, `Here's your payment link from ${this.s.owner} for ${clip(what, 100) || 'the work'}.`); return { ok: true }; }
+
+  /* quotes */
+  quote(caseId, amount, work, minutes) {
+    const c = this.case(caseId); if (!c || c.ended || c.optOut || !(amount > 0 && amount < 100000) || !clip(work, 100)) return { error: 'Tell me who, how much, and what the work is.' };
+    for (const q of this.db.all('quote').filter(q => q.caseId === caseId && q.status === 'sent')) { q.status = 'replaced'; this.db.put('quote', q); }
+    const q = this.db.put('quote', { id: this.id('U'), caseId, amount, work: clip(work, 100), minutes: minutes >= 15 && minutes <= 600 ? minutes : 60, status: 'sent', until: this.now() + 14 * 1440 * MIN, turn: c.turn }); this.closeQuestions(caseId);
+    this.say(caseId, `${c.name ? c.name + ', ' : ''}${this.s.owner} took a look and can do this for you.`, { kind: 'quote', quoteId: q.id }); this.log('quote_sent', `${q.work}: ${money(amount)}`, 'owner', { caseId }); return { ok: true };
+  }
+  answerQuote(caseId, quoteId, yes) {
+    const q = this.db.get('quote', quoteId), c = this.case(caseId); if (!q || q.caseId !== caseId || q.status !== 'sent') return { error: 'That quote is not open.' }; if (q.until <= this.now()) { q.status = 'expired'; this.db.put('quote', q); return { error: 'That quote has expired. Ask the owner for a new one.' }; } if (c.turn <= q.turn) return { error: 'They have not answered since seeing the quote.' };
+    q.status = yes ? 'accepted' : 'declined'; this.db.put('quote', q); this.log(yes ? 'quote_accepted' : 'quote_declined', `${q.work}: ${money(q.amount)}`, 'customer', { caseId }); this.notify(this.s.owner, `${c.name || 'The customer'} ${yes ? 'accepted' : 'said no to'} your ${money(q.amount)} quote for ${q.work}.`);
+    return { ok: true, quote_id: q.id, note: yes ? 'Accepted. Now offer a time. Use the quote id as the service in check_openings and hold_time.' : 'They said no. Be gracious, and ask if anything would help.' };
+  }
+
+  /* missed calls */
+  missedCall(phone) {
+    const n = String(phone || '').replace(/\D/g, '').slice(-10), s = this.s; if (n.length !== 10) return { error: 'That is not a phone number.' }; const p = n.replace(/(...)(...)(....)/, '$1-$2-$3'), same = this.db.all('case').filter(c => c.phone === p);
+    this.log('missed_call', `Missed a call from ${p}`, 'app'); if (!s.missed.on) return { error: 'Missed-call texts are turned off.' }; if (same.some(c => c.optOut)) return { error: 'That person asked for no more messages, so I sent nothing.' };
+    if (same.some(c => c.missedAt && this.now() - c.missedAt < 1440 * MIN)) return { error: 'I already texted that number today, so I did not send another.' };
+    const c = this.db.put('case', { id: this.id('C'), at: this.now(), turn: 0, name: '', phone: p, address: '', problem: '', okToContact: false, optOut: false, followups: 0, warnings: 0, ended: false, told: [], lastCustomerAt: 0, via: 'text', missedAt: this.now() });
+    this.say(c.id, `Hey, sorry we missed your call! This is the digital receptionist for ${s.business}. What's going on? I can help right here by text. Reply STOP to opt out.`); this.log('missed_text', `Texted ${p} back`, 'app', { caseId: c.id }); return { ok: true, caseId: c.id };
+  }
+
+  /* after the job: reviews and reminders */
+  after(b) {
+    const c = this.case(b.caseId), v = this.service(b.serviceId), s = this.s; if (s.reviews.on) this.db.put('review', { id: this.id('V'), caseId: c.id, at: this.now() + s.reviews.after * MIN, done: false });
+    if (v?.remind && !c.optOut && !c.ended) { const r = this.db.put('remind', { id: this.id('R'), caseId: c.id, service: v.name, at: this.now() + v.remind * 30.44 * 1440 * MIN, status: 'offered' }); this.say(c.id, `Thanks for having us out! Want me to send you one message when it's time for your next ${v.name.toLowerCase()}? That'd be in about ${v.remind === 12 ? 'a year' : v.remind + ' months'}. It's totally up to you, and you can stop it anytime.`, { kind: 'remind', remindId: r.id }); }
+  }
+  setReminder(caseId, yes) { const r = this.db.all('remind').filter(r => r.caseId === caseId && r.status === 'offered').at(-1); if (!r) return { error: 'There is no reminder to answer.' }; r.status = yes ? 'on' : 'no'; this.db.put('remind', r); this.log('reminder', yes ? `Customer said yes to a reminder ${this.when(r.at)}` : 'Customer said no to a reminder', 'customer', { caseId }); return { ok: true, note: yes ? 'Saved. Confirm in a few words.' : 'Fine. Say so kindly.' }; }
+
+  /* the weekly report */
+  nextReport() { const s = this.s, d = local(this.now(), s.tz).date; for (let i = 0; i < 9; i++) { const x = addDays(d, i), t = toMs(x, s.report.min, s.tz); if (new Date(x + 'T12:00Z').getUTCDay() === s.report.dow && t > this.now()) return t; } }
+  report() {
+    const from = this.now() - 7 * 1440 * MIN, cs = this.db.all('case').filter(c => c.turn && c.lastCustomerAt >= from), bs = this.bookings(b => b.confirmedAt >= from && ['confirmed', 'completed'].includes(b.status)), missed = this.db.all('case').filter(c => c.missedAt >= from);
+    const value = bs.reduce((n, b) => n + (b.price?.amount || 0) + b.fees.reduce((m, f) => m + f.amount, 0), 0), open = this.db.all('question').filter(q => q.open).length + this.db.all('esc').filter(e => ['open', 'unfilled'].includes(e.status)).length + this.bookings(b => b.status === 'awaiting_approval').length;
+    return { helped: cs.length, booked: bs.length, value, unpriced: bs.filter(b => !b.price?.amount).length, after: cs.filter(c => c.afterHours).length, missed: missed.length, saved: missed.filter(c => bs.some(b => b.caseId === c.id)).length, open };
+  }
+  reportText() {
+    const r = this.report(), n = (x, a, b) => `${x} ${x === 1 ? a : b}`; if (!r.helped && !r.missed) return `Here's your week, ${this.s.owner}. It was quiet, with no new customers. Sharing your link on your Google and Facebook pages is the quickest way to change that.`;
+    return [`Here's your week, ${this.s.owner}.`, `I helped ${n(r.helped, 'person', 'people')} and booked ${n(r.booked, 'visit', 'visits')}${r.value ? `, starting at about ${money(r.value)}` : ''}.`, r.unpriced ? `${n(r.unpriced, 'visit gets', 'visits get')} priced once you take a look.` : '', r.after ? `${n(r.after, 'person', 'people')} reached out after you closed.` : '', r.missed ? `I texted back ${n(r.missed, 'missed call', 'missed calls')}${r.saved ? `, and ${n(r.saved, 'turned into a booking', 'turned into bookings')}` : ''}.` : '', r.open ? `${n(r.open, 'thing still needs', 'things still need')} you.` : 'Nothing is waiting on you.'].filter(Boolean).join(' ');
+  }
+  sendReport() { const t = this.reportText(); this.msg(OWNER, 'ai', t, { kind: 'report' }); this.log('report', 'Sent the weekly report', 'app'); }
+
   confirm(b, who) {
     const old = b.replaces && this.db.get('booking', b.replaces); if (old && TAKES_TIME.includes(old.status)) this.move(old, 'rescheduled', who);
     this.move(b, 'confirmed', who); this.say(b.caseId, `You're all set! ${b.serviceName}, ${this.when(b.start)}, is confirmed.`, { kind: 'status', bookingId: b.id });
@@ -148,12 +207,12 @@ export class Engine {
   decide(bookingId, yes) {
     this.tick(); const b = this.db.get('booking', bookingId); if (!b) return { error: 'No such booking.' };
     if (b.status !== 'awaiting_approval') return { error: `That booking is ${LABEL[b.status].toLowerCase()}.` };
-    if (yes) { if (this.clash(b.start, b.end, [b.id, b.replaces])) return { error: 'Another booking now overlaps that time.' }; this.confirm(b, 'owner'); return { ok: true }; }
+    if (yes) { if (this.clash(b.start, b.end, [b.id, b.replaces])) return { error: 'Another booking now overlaps that time.' }; this.settle(b, 'owner'); return { ok: true }; }
     this.move(b, 'declined', 'owner'); const o = this.openings(this.service(b.serviceId) || { minutes: 60 }, null, 1)[0];
     this.say(b.caseId, `I'm sorry, ${this.s.owner} can't make ${this.when(b.start)} after all, so that visit is not confirmed.${b.replaces ? ' Your original booking still stands.' : ''}${o ? ` The next opening is ${this.when(o)}. Want me to hold it?` : ''}`, { kind: 'status' }); return { ok: true };
   }
   cancel(caseId, bookingId, who = 'customer') { const b = this.db.get('booking', bookingId); if (!b || caseId && b.caseId !== caseId || !NEXT[b.status].includes('canceled')) return { error: 'There is no active booking to cancel.' }; this.move(b, 'canceled', who); this.say(b.caseId, `Canceled: ${b.serviceName}${b.start ? ', ' + this.when(b.start) : ''}.`, { kind: 'status' }); this.notify(this.s.owner, `Canceled: ${b.serviceName}${b.start ? ', ' + this.when(b.start) : ''}.`); return { ok: true }; }
-  complete(bookingId) { const b = this.db.get('booking', bookingId); if (b?.status !== 'confirmed') return { error: 'Only a confirmed booking can be completed.' }; this.move(b, 'completed', 'owner'); return { ok: true }; }
+  complete(bookingId) { const b = this.db.get('booking', bookingId); if (b?.status !== 'confirmed') return { error: 'Only a confirmed booking can be completed.' }; this.move(b, 'completed', 'owner'); this.after(b); return { ok: true }; }
 
   /* customer details */
   details(caseId, d) {
@@ -229,7 +288,7 @@ export class Engine {
     const last = e.step === 'owner' ? s.owner : s.backups[e.i]?.name, reason = why === 'declined' ? `${last} can't take this one` : `${last} hasn't answered yet`;
     if (s.backups[i]) { Object.assign(e, { step: 'backup', i, deadline: this.now() + s.urgent.window * MIN }); this.db.put('esc', e); const n = s.backups[i].name; this.log('escalation', `Asked ${n}, an authorized backup`, 'app', { caseId: e.caseId }); this.notify(n, `URGENT for ${s.business}: ${this.pack.urgent[e.type].label}. "${e.summary}" ${this.who(c)}. Can you take it?`, { escId: e.id }); this.say(e.caseId, `${reason}, so I'm asking ${n}, ${s.owner}'s backup. No visit is confirmed yet, but I'm still on it and I haven't forgotten about you.`, { kind: 'status' }); return; }
     e.status = 'unfilled'; this.db.put('esc', e); const b = this.db.get('booking', e.bookingId); if (b.status === 'requested') this.move(b, 'declined', 'app', 'Nobody was available');
-    this.log('escalation', 'No one was available', 'app', { caseId: e.caseId }); const o = this.openings(s.services[0], null, 1)[0];
+    this.log('escalation', 'No one was available', 'app', { caseId: e.caseId }); const o = this.openings(s.services[0] || { minutes: 60 }, null, 1)[0];
     this.say(e.caseId, `I'm so sorry. ${reason}, and I don't have anyone else to send right now. I want to be straight with you: no visit is confirmed.${o ? ` The next opening is ${this.when(o)}, and I can hold it for you.` : ''} If this can't wait, please contact another qualified provider now. I'd rather you get help than wait on us.`, { kind: 'status' }); this.notify(s.owner, `Nobody was available for the urgent request from ${this.who(c)}. You can still take it.`);
   }
 
@@ -246,16 +305,19 @@ export class Engine {
   /* the timer */
   tick() {
     const now = this.now(), s = this.s;
-    for (const b of this.bookings(b => b.holdUntil && b.holdUntil <= now && ['held', 'awaiting_approval'].includes(b.status))) {
-      const waiting = b.status === 'awaiting_approval'; this.move(b, 'expired', 'app', 'The hold ran out'); const o = b.urgent ? null : this.openings(this.service(b.serviceId) || { minutes: 60 }, null, 1)[0];
-      this.say(b.caseId, `The hold on ${this.when(b.start)} has ended${waiting ? ` because ${s.owner} hasn't approved it yet` : ''}, so that visit is not confirmed.${b.replaces ? ' Your original booking still stands.' : ''}${o ? ` The next opening is ${this.when(o)}. Want me to hold it?` : ''}`, { kind: 'status' }); this.notify(s.owner, `The hold for ${b.serviceName} ${this.when(b.start)} expired.`);
+    for (const b of this.bookings(b => b.holdUntil && b.holdUntil <= now && HOLDING.includes(b.status))) {
+      const waiting = b.status === 'awaiting_approval', unpaid = b.status === 'awaiting_deposit'; this.move(b, 'expired', 'app', 'The hold ran out'); const o = b.urgent ? null : this.openings(this.service(b.serviceId) || { minutes: 60 }, null, 1)[0];
+      this.say(b.caseId, `The hold on ${this.when(b.start)} has ended${waiting ? ` because ${s.owner} hasn't approved it yet` : unpaid ? ' because the deposit didn\'t come through' : ''}, so that visit is not confirmed.${b.replaces ? ' Your original booking still stands.' : ''}${o ? ` The next opening is ${this.when(o)}. Want me to hold it?` : ''}`, { kind: 'status' }); this.notify(s.owner, `The hold for ${b.serviceName} ${this.when(b.start)} expired.`);
     }
     for (const e of this.db.all('esc').filter(e => e.status === 'open' && e.deadline <= now)) { this.log('escalation', `${e.step === 'owner' ? s.owner : s.backups[e.i].name} didn't answer in time`, 'app', { caseId: e.caseId }); this.nextContact(e, 'silent'); }
+    for (const v of this.db.all('review').filter(v => !v.done && v.at <= now)) { v.done = true; this.db.put('review', v); const c = this.case(v.caseId); if (!s.reviews.link) this.notify(s.owner, `I'd love to ask ${c.name || 'your last customer'} for a Google review. Send me your review link and I'll start asking.`); else if (c.okToContact && !c.optOut && !c.ended) { this.say(c.id, `Hi${c.name ? ' ' + c.name : ''}, thanks again for choosing ${s.business}! Would you share how it went in a quick Google review? Good or bad, it helps your neighbors and it helps us: ${s.reviews.link}`, { kind: 'status' }); this.log('review_asked', 'Asked for a Google review', 'app', { caseId: c.id }); } }
+    for (const r of this.db.all('remind').filter(r => r.status === 'on' && r.at <= now)) { r.status = 'sent'; this.db.put('remind', r); const c = this.case(r.caseId); if (!c.optOut && !c.ended) { this.say(c.id, `Hi${c.name ? ' ' + c.name : ''}! It's the digital receptionist for ${s.business}. You asked me to let you know when it was time for your next ${r.service.toLowerCase()}, and it's time. Want me to find you a spot?`, { kind: 'status' }); this.log('reminder_sent', r.service, 'app', { caseId: c.id }); } }
+    const rep = this.db.get('due', 'report'); if (rep && rep.at <= now) { if (s.report.on) this.sendReport(); this.db.put('due', { id: 'report', at: this.nextReport() }); }
     for (const t of this.db.all('call').filter(t => t.open && !t.asked && t.checkAt <= now)) { t.asked = true; this.db.put('call', t); const c = this.case(t.caseId); if (!c.optOut && !c.ended) this.say(c.id, `Just checking in${c.name ? ', ' + c.name : ''}. Did ${s.owner} get a hold of you? If not, tell me and I'll go nudge ${s.owner} for you.`, { kind: 'status' }); this.notify(s.owner, `Did you reach ${this.who(c)}? You planned to call by ${this.when(t.due)}.`); this.log('call_check', 'Checked whether the call happened', 'app', { caseId: c.id }); }
     for (const c of this.db.all('case')) if (this.followDue(c) !== null && this.followDue(c) <= now) { c.followups++; this.save(c); this.say(c.id, `Hi${c.name ? ' ' + c.name : ''}, it's the digital receptionist for ${s.business}, checking back once about your request. If you'd still like help, reply here and I'll find you a time. If not, no need to do anything. I won't message again.`, { kind: 'followup' }); this.log('followup', 'Sent the one follow-up', 'app', { caseId: c.id }); }
   }
-  followDue(c) { const f = this.s.followup; return c.okToContact && c.phone && !c.optOut && !c.ended && !c.safety && c.turn && c.followups < Math.min(1, f.max) && !this.openEsc(c.id) && !this.callOpen(c.id) && !this.bookings(b => b.caseId === c.id && ['awaiting_approval', 'confirmed', 'completed'].includes(b.status)).length ? c.lastCustomerAt + f.after * MIN : null; }
-  nextDue() { const t = [...this.bookings(b => b.holdUntil).map(b => b.holdUntil), ...this.db.all('esc').filter(e => e.status === 'open').map(e => e.deadline), ...this.db.all('call').filter(t => t.open && !t.asked).map(t => t.checkAt), ...this.db.all('case').map(c => this.followDue(c)).filter(x => x !== null)]; return t.length ? Math.min(...t) : null; }
+  followDue(c) { const f = this.s.followup; return c.okToContact && c.phone && !c.optOut && !c.ended && !c.safety && c.turn && c.followups < Math.min(1, f.max) && !this.openEsc(c.id) && !this.callOpen(c.id) && !this.bookings(b => b.caseId === c.id && ['awaiting_approval', 'awaiting_deposit', 'confirmed', 'completed'].includes(b.status)).length ? c.lastCustomerAt + f.after * MIN : null; }
+  nextDue() { const t = [...(this.db.get('due', 'report') ? [this.db.get('due', 'report').at] : []), ...this.db.all('review').filter(v => !v.done).map(v => v.at), ...this.db.all('remind').filter(r => r.status === 'on').map(r => r.at), ...this.bookings(b => b.holdUntil).map(b => b.holdUntil), ...this.db.all('esc').filter(e => e.status === 'open').map(e => e.deadline), ...this.db.all('call').filter(t => t.open && !t.asked).map(t => t.checkAt), ...this.db.all('case').map(c => this.followDue(c)).filter(x => x !== null)]; return t.length ? Math.min(...t) : null; }
 
   /* owner settings, changed by talking. look() checks and describes, apply() saves. */
   look(kind, a = {}) {
@@ -279,9 +341,20 @@ export class Engine {
       case 'travel': return a.minutes >= 0 && a.minutes <= 240 && r('Travel time between jobs', span(s.travel), span(a.minutes));
       case 'followup': return [0, 1].includes(a.max) && r('Follow-up when a customer goes quiet', s.followup.max ? 'one message' : 'none', a.max ? 'one message' : 'none');
       case 'teach': return clip(a.text, 400).length > 5 && r('Something I should tell customers', '', clip(a.text, 400));
+      case 'deposit': return amt && (!a.service || v) && r(`Deposit${v ? ' for ' + v.name : ' to book'}`, s.deposit.amount ? money(s.deposit.amount) : 'none', a.amount ? `${money(a.amount)}, shown before they agree` : 'none');
+      case 'review_link': return /^https:\/\/[^\s"<>]{6,250}$/.test(a.link || '') && r('Your Google review link', '', a.link, 'I ask every customer who finished a job and said I can message them, not only the happy ones. Google requires that.');
+      case 'reviews': case 'missed_text': case 'weekly_report': return typeof a.on === 'boolean' && r({ reviews: 'Asking for reviews', missed_text: 'Texting back missed calls', weekly_report: 'Your weekly report' }[kind], '', a.on ? 'on' : 'off');
+      case 'remind': return v && Number.isInteger(a.months) && a.months >= 0 && a.months <= 36 && r(`Reminder after a ${v.name.toLowerCase()}`, v.remind ? `${v.remind} months` : 'none', a.months ? `${a.months} months, only if the customer says yes` : 'none');
+      case 'business': return (clip(a.name, 60) || clip(a.owner, 40) || clip(a.area, 200)) && r('Your business', '', [clip(a.name, 60), clip(a.owner, 40) && 'Owner: ' + clip(a.owner, 40), clip(a.area, 200) && 'Area: ' + clip(a.area, 200)].filter(Boolean).join('. '));
+      case 'setup': { const l = this.cleanSetup(a); if (!l.services.length && !l.name && !l.hours.length) return null; return r('Set up your business', '', [l.name, l.owner && 'Owner: ' + l.owner, l.area && 'Area: ' + l.area, ...l.services.map(x => `${x.name}, ${priceText(x.price)}, ${span(x.minutes)}`), ...l.hours.map(h => `${DAYS[h.weekday]} ${h.closed ? 'closed' : `${clock(h.open)} to ${clock(h.close)}`}`), ...l.facts].filter(Boolean).join('\n'), [l.guessed.length ? `I guessed 1 hour for: ${l.guessed.join(', ')}. Tell me if that's off.` : '', l.skipped ? `I couldn't read ${l.skipped} of the items.` : '', a.replace_all && s.services.length ? 'This replaces your current service list.' : ''].filter(Boolean).join(' ')); }
       case 'receptionist_name': return r("The receptionist's name", s.receptionistName || 'none', clip(a.name, 30) || 'none', a.name ? 'I will still say I\'m a digital receptionist.' : '');
     }
     return null;
+  }
+  cleanSetup(a) {
+    const out = { name: clip(a.name, 60), owner: clip(a.owner, 40), area: clip(a.area, 200), services: [], hours: [], facts: (a.facts || []).map(f => clip(f, 400)).filter(f => f.length > 5).slice(0, 20), guessed: [], skipped: 0 };
+    for (const x of (a.services || []).slice(0, 60)) { const n = clip(x.name, 60), type = ['exact', 'from', 'quote'].includes(x.price_type) ? x.price_type : 'exact'; if (!n || type !== 'quote' && !(x.amount > 0 && x.amount < 100000)) { out.skipped++; continue; } const ok = x.minutes >= 15 && x.minutes <= 600; if (!ok) out.guessed.push(n); out.services.push({ name: n, price: type === 'quote' ? { type } : { type, amount: x.amount }, minutes: ok ? x.minutes : 60 }); }
+    for (const h of a.hours || []) if (DAYS[h.weekday] && (h.closed || isMin(h.open) && isMin(h.close) && h.open < h.close)) out.hours.push(h); return out;
   }
   apply(kind, a) {
     const d = this.look(kind, a); if (!d) return { error: 'That change is not valid.' }; const s = this.s, v = a.service ? this.service(a.service) : null, mk = () => a.price_type === 'quote' ? { type: 'quote' } : { type: a.price_type || (v && v.price.type !== 'quote' ? v.price.type : 'exact'), amount: a.amount };
@@ -290,7 +363,9 @@ export class Engine {
       hours: () => { s.hours[a.weekday] = a.closed ? null : [a.open, a.close]; }, day_hours: () => { s.dayHours[a.date] = [a.open, a.close]; }, block: () => s.blocks.push({ date: a.date, from: a.from, to: a.to }),
       fee: () => { s.fees = s.fees.filter(f => f.label.toLowerCase() !== clip(a.label, 60).toLowerCase() && !(f.when === a.when && a.when !== 'always')); if (a.amount) s.fees.push({ id: 'f' + (s.seq + 1), label: clip(a.label, 60), amount: a.amount, when: a.when }); },
       hold_length: () => { s.holdMinutes = a.minutes; }, response_window: () => { s.urgent.window = a.minutes; }, backup_add: () => { s.backups = s.backups.filter(b => b.name !== clip(a.name, 40)); s.backups.push({ name: clip(a.name, 40), contact: clip(a.contact, 40), authorized: true }); },
-      backup_remove: () => { s.backups.forEach(b => { if (b.name.toLowerCase() === clip(a.name, 40).toLowerCase()) b.authorized = false; }); }, travel: () => { s.travel = a.minutes; }, followup: () => { s.followup.max = a.max; }, teach: () => s.facts.push(clip(a.text, 400)), receptionist_name: () => { s.receptionistName = clip(a.name, 30) || null; } })[kind]();
+      backup_remove: () => { s.backups.forEach(b => { if (b.name.toLowerCase() === clip(a.name, 40).toLowerCase()) b.authorized = false; }); }, travel: () => { s.travel = a.minutes; }, followup: () => { s.followup.max = a.max; }, teach: () => s.facts.push(clip(a.text, 400)), deposit: () => { s.deposit = { amount: a.amount, service: v ? v.id : 'all' }; }, review_link: () => { s.reviews.link = a.link; s.reviews.on = true; }, reviews: () => { s.reviews.on = a.on; }, missed_text: () => { s.missed.on = a.on; }, weekly_report: () => { s.report.on = a.on; }, remind: () => { if (a.months) v.remind = a.months; else delete v.remind; },
+      business: () => { if (clip(a.name, 60)) s.business = clip(a.name, 60); if (clip(a.owner, 40)) s.owner = clip(a.owner, 40); if (clip(a.area, 200)) s.area = clip(a.area, 200); },
+      setup: () => { const l = this.cleanSetup(a); if (l.name) s.business = l.name; if (l.owner) s.owner = l.owner; if (l.area) s.area = l.area; if (a.replace_all && l.services.length) s.services = []; l.services.forEach((x, i) => { const o = this.service(x.name); if (o) Object.assign(o, { price: x.price, minutes: x.minutes }); else s.services.push({ id: `s${s.seq + 1}_${i}`, ...x }); }); for (const h of l.hours) s.hours[h.weekday] = h.closed ? null : [h.open, h.close]; s.facts.push(...l.facts); }, receptionist_name: () => { s.receptionistName = clip(a.name, 30) || null; } })[kind]();
     this.db.put('settings', s); this.log('setting', `${d.title}: ${d.from ? d.from + ' to ' : ''}${d.to}`, 'owner'); return { ok: true, ...d };
   }
 }
