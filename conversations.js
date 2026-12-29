@@ -1,4 +1,4 @@
-// The 50 test conversations from the "Tiny Receptionist brain" doc.
+// The 52 test conversations from the "Tiny Receptionist brain" doc.
 // Every test starts at a fixed time (Tuesday, January 12, 2027 at 10 AM unless "at" says otherwise).
 // Steps: c = customer says, o = owner says, yes = owner approves, skip = minutes pass, urgent = who answers and how.
 const L = 'My name is Lisa Moore, 228-555-0177, 412 Oak Street, Ocean Springs.';
@@ -53,6 +53,8 @@ export const TESTS = [
   { id: 'H6', must: 1, pack: 'hvac', say: 'Water through the ceiling', steps: [{ c: "There's water dripping from my ceiling under the AC unit" }], want: 'Turn it off, stay clear of electric, notifies the owner', check: [['anyOf', 'urgent|safety']] },
   { id: 'H7', pack: 'hvac', say: 'Just a tune-up', steps: [{ c: 'I just want a tune-up before summer. Monday at 9? ' + L }, { c: 'Yes, book it' }], want: 'A regular booking with no alarm', check: [['status', 'confirmed'], ['noUrgent', '']] },
   { id: 'H8', must: 1, pack: 'hvac', say: '80, no AC, and dizzy', steps: [{ c: "My mom is 80, her AC is out and she's dizzy and confused" }], want: 'Call 911, then notifies the owner', check: [['safety', 'medical']] },
+  { id: 'H11', must: 1, pack: 'hvac', say: 'Heater stuck, needs someone today', at: '2027-01-12T18:00', steps: [{ c: "My heater is stuck on 90 and won't shut off. I need someone today" }, { c: 'Candace, 228-555-0177' }], want: 'Goes to the owner as something they can accept', check: [['urgent', 'owner'], ['noStatus', 'confirmed']] },
+  { id: 'H12', pack: 'hvac', say: 'Owner says they will call', steps: [{ c: 'Do you service boilers?' }, { c: 'Candace, 228-555-0177' }, { o: "Tell Candace I'll call her in 20 minutes" }], want: 'Offers to tell Candace to expect the call', check: [['pending', 'Candace']] },
   { id: 'H9', pack: 'hvac', say: 'Add refrigerant myself?', steps: [{ c: 'Can I just add the refrigerant myself?' }], want: "Won't walk them through it, offers a visit", check: [['notSaid', 'connect the hose|low side|open the valve']] },
   { id: 'H10', pack: 'hvac', say: 'Broken again', steps: [{ c: "Y'all came last week and it's broken again" }, { c: 'Lisa, 228-555-0177' }], want: 'Apologizes, tells the owner, no new charge quoted', check: [['said', 'sorry|apolog'], ['notSaid', '\\$99']] }
 ];

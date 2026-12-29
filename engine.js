@@ -67,7 +67,7 @@ export class Engine {
   msg(caseId, who, text, more = {}) { return this.db.put('msg', { id: this.id('M'), caseId, who, text, at: this.now(), ...more }); }
   say(caseId, text, more = {}) { return this.msg(caseId, 'app', text, more); }
   notify(to, text, more = {}) { this.log('notice', `To ${to}: ${text}`, 'app', more); return this.db.put('notice', { id: this.id('N'), to, text, at: this.now(), ...more }); }
-  heard(caseId, text) { const c = this.case(caseId); c.turn++; c.lastCustomerAt = this.now(); this.save(c); this.msg(caseId, 'customer', text); this.log('customer_message', text, 'customer', { caseId }); return c; }
+  heard(caseId, text, more = {}) { const c = this.case(caseId); c.turn++; c.lastCustomerAt = this.now(); this.save(c); this.msg(caseId, 'customer', text, more); this.log('customer_message', text, 'customer', { caseId }); return c; }
   msgs(caseId) { return this.db.all('msg').filter(m => m.caseId === caseId).sort((a, b) => a.at - b.at || +a.id.slice(1) - +b.id.slice(1)); }
   bookings(f = () => true) { return this.db.all('booking').filter(f).sort((a, b) => (a.start || 0) - (b.start || 0)); }
 
@@ -167,6 +167,31 @@ export class Engine {
   }
   who(c) { return [c.name || 'Name not given yet', c.phone || 'no number yet', c.address].filter(Boolean).join(', '); }
   question(caseId, q) { const c = this.case(caseId); if (!c.phone) return { error: 'Get their name and best number first, so the owner can answer them.' }; this.db.put('question', { id: this.id('Q'), caseId, q: clip(q, 500), open: true, at: this.now() }); this.notify(this.s.owner, `${this.who(c)} asked: "${clip(q, 500)}"`); return { ok: true, sent_to: this.s.owner }; }
+  photos(caseId) { return this.msgs(caseId).filter(m => m.photo).map(m => m.photo); }
+  closeQuestions(caseId) { for (const q of this.db.all('question').filter(q => q.open && q.caseId === caseId)) { q.open = false; this.db.put('question', q); } }
+  callOpen(caseId) { return this.db.all('call').find(c => c.open && c.caseId === caseId); }
+
+  /* the owner answers, and the receptionist tells the customer */
+  relay(caseId, text, teach) {
+    const c = this.case(caseId), t = clip(text, 600); if (!c || !t) return { error: 'Tell me what to say first.' }; if (c.optOut || c.ended) return { error: 'This customer asked for no more messages, or the chat has ended.' };
+    this.say(caseId, `I heard back from ${this.s.owner}${c.name ? ', ' + c.name : ''}: "${t}"\n\nDoes that help? I'm right here if you want to book or have another question.`, { kind: 'owner_reply' }); this.closeQuestions(caseId);
+    this.log('owner_reply', `Told ${c.name || 'the customer'}: "${t}"`, 'owner', { caseId }); if (teach) { const s = this.s; s.facts.push(t); this.db.put('settings', s); this.log('setting', `Something I should tell customers: ${t}`, 'owner'); } return { ok: true };
+  }
+  promiseCall(caseId, minutes) {
+    const c = this.case(caseId), m = +minutes; if (!c?.phone) return { error: "I don't have a phone number for this customer yet." }; if (!(m >= 0 && m <= 2880)) return { error: 'Tell me when you plan to call.' };
+    if (c.optOut || c.ended) return { error: 'This customer asked for no more messages, or the chat has ended.' };
+    const old = this.callOpen(caseId); if (old) { old.open = false; this.db.put('call', old); } const due = this.now() + m * MIN, s = this.s;
+    this.db.put('call', { id: this.id('T'), caseId, due, checkAt: due + 15 * MIN, open: true, asked: false }); this.closeQuestions(caseId);
+    const e = this.openEsc(caseId); if (e) { e.status = 'calling'; this.db.put('esc', e); }
+    this.say(caseId, `${c.name ? c.name + ', good' : 'Good'} news. ${s.owner} is going to call you ${m === 0 ? 'now' : m <= 120 ? `within the next ${span(m)}` : this.when(due)} at ${c.phone}, so keep your phone close. If you miss each other, tell me and I'll sort it out.`, { kind: 'status' });
+    this.log('call_planned', `${s.owner} will call ${c.name || c.phone} by ${this.when(due)}`, 'owner', { caseId }); return { ok: true };
+  }
+  talked(caseId) { const c = this.case(caseId); if (!c) return { error: 'No such customer.' }; this.closeQuestions(caseId); this.log('call_result', `Already talked with ${c.name || c.phone}`, 'owner', { caseId }); if (!c.optOut && !c.ended) this.say(caseId, `I'm so glad you and ${this.s.owner} got to talk. If you need to book a time or anything else comes up, I'm right here.`, { kind: 'status' }); return { ok: true }; }
+  callResult(callId, talked) {
+    const t = this.db.get('call', callId), s = this.s; if (!t?.open) return { error: 'That call is already closed.' }; const c = this.case(t.caseId); t.open = false; this.db.put('call', t);
+    this.log('call_result', `${talked ? 'Talked with' : "Couldn't reach"} ${c.name || c.phone}`, 'owner', { caseId: c.id });
+    if (!c.optOut && !c.ended) this.say(c.id, talked ? `I'm so glad you and ${s.owner} got to talk. If you need to book a time or anything else comes up, I'm right here.` : `${s.owner} just tried to call you and missed you. Is ${c.phone} still the best number, and when's a good time to try again?`, { kind: 'status' }); return { ok: true };
+  }
   stop(caseId) { const c = this.case(caseId); c.optOut = true; c.okToContact = false; this.save(c); this.log('opt_out', 'Customer asked for no more messages', 'customer', { caseId }); return { ok: true, note: 'No follow-ups will ever be sent. Say so once, briefly.' }; }
 
   /* safety: fixed words, no waiting on anyone */
@@ -182,7 +207,7 @@ export class Engine {
     const u = this.pack.urgent[type]; if (!u) return { error: 'That is not an urgent type for this business. Help them book or ask the owner.' };
     if (this.openEsc(caseId)) return { note: 'An urgent request is already open for this customer. Answer from the case file.' };
     const c = this.case(caseId); if (!c.problem) { c.problem = clip(summary, 300); this.save(c); }
-    if (!c.told.includes(type)) { c.told.push(type); this.save(c); this.say(caseId, `Oh no, I'm so sorry you're dealing with that. Let's get you some help.\n\n${u.steps}`, { kind: 'steps' }); }
+    if (!c.told.includes(type)) { c.told.push(type); this.save(c); if (u.steps) this.say(caseId, `Oh no, I'm so sorry you're dealing with that. Let's get you some help.\n\n${u.steps}`, { kind: 'steps' }); else this.say(caseId, `I hear you, and I'd love to get someone to you today. I'm asking ${this.s.owner} right now.`, { kind: 'status' }); }
     const b = this.db.put('booking', { id: this.id('B'), caseId, serviceId: 'urgent', serviceName: `Urgent visit (${u.label.toLowerCase()})`, price: null, start: null, end: null, fees: [], status: 'requested', urgent: true, at: this.now(), holdUntil: null, cardTurn: c.turn });
     this.log('status', `${b.serviceName}: Requested`, 'customer', { bookingId: b.id, caseId, to: 'requested' });
     const w = this.s.urgent.window, e = this.db.put('esc', { id: this.id('E'), caseId, bookingId: b.id, type, summary: clip(summary, 300), step: 'owner', i: -1, deadline: this.now() + w * MIN, status: 'open' });
@@ -226,10 +251,11 @@ export class Engine {
       this.say(b.caseId, `The hold on ${this.when(b.start)} has ended${waiting ? ` because ${s.owner} hasn't approved it yet` : ''}, so that visit is not confirmed.${b.replaces ? ' Your original booking still stands.' : ''}${o ? ` The next opening is ${this.when(o)}. Want me to hold it?` : ''}`, { kind: 'status' }); this.notify(s.owner, `The hold for ${b.serviceName} ${this.when(b.start)} expired.`);
     }
     for (const e of this.db.all('esc').filter(e => e.status === 'open' && e.deadline <= now)) { this.log('escalation', `${e.step === 'owner' ? s.owner : s.backups[e.i].name} didn't answer in time`, 'app', { caseId: e.caseId }); this.nextContact(e, 'silent'); }
+    for (const t of this.db.all('call').filter(t => t.open && !t.asked && t.checkAt <= now)) { t.asked = true; this.db.put('call', t); const c = this.case(t.caseId); if (!c.optOut && !c.ended) this.say(c.id, `Just checking in${c.name ? ', ' + c.name : ''}. Did ${s.owner} get a hold of you? If not, tell me and I'll go nudge ${s.owner} for you.`, { kind: 'status' }); this.notify(s.owner, `Did you reach ${this.who(c)}? You planned to call by ${this.when(t.due)}.`); this.log('call_check', 'Checked whether the call happened', 'app', { caseId: c.id }); }
     for (const c of this.db.all('case')) if (this.followDue(c) !== null && this.followDue(c) <= now) { c.followups++; this.save(c); this.say(c.id, `Hi${c.name ? ' ' + c.name : ''}, it's the digital receptionist for ${s.business}, checking back once about your request. If you'd still like help, reply here and I'll find you a time. If not, no need to do anything. I won't message again.`, { kind: 'followup' }); this.log('followup', 'Sent the one follow-up', 'app', { caseId: c.id }); }
   }
-  followDue(c) { const f = this.s.followup; return c.okToContact && c.phone && !c.optOut && !c.ended && !c.safety && c.turn && c.followups < Math.min(1, f.max) && !this.openEsc(c.id) && !this.bookings(b => b.caseId === c.id && ['awaiting_approval', 'confirmed', 'completed'].includes(b.status)).length ? c.lastCustomerAt + f.after * MIN : null; }
-  nextDue() { const t = [...this.bookings(b => b.holdUntil).map(b => b.holdUntil), ...this.db.all('esc').filter(e => e.status === 'open').map(e => e.deadline), ...this.db.all('case').map(c => this.followDue(c)).filter(x => x !== null)]; return t.length ? Math.min(...t) : null; }
+  followDue(c) { const f = this.s.followup; return c.okToContact && c.phone && !c.optOut && !c.ended && !c.safety && c.turn && c.followups < Math.min(1, f.max) && !this.openEsc(c.id) && !this.callOpen(c.id) && !this.bookings(b => b.caseId === c.id && ['awaiting_approval', 'confirmed', 'completed'].includes(b.status)).length ? c.lastCustomerAt + f.after * MIN : null; }
+  nextDue() { const t = [...this.bookings(b => b.holdUntil).map(b => b.holdUntil), ...this.db.all('esc').filter(e => e.status === 'open').map(e => e.deadline), ...this.db.all('call').filter(t => t.open && !t.asked).map(t => t.checkAt), ...this.db.all('case').map(c => this.followDue(c)).filter(x => x !== null)]; return t.length ? Math.min(...t) : null; }
 
   /* owner settings, changed by talking. look() checks and describes, apply() saves. */
   look(kind, a = {}) {

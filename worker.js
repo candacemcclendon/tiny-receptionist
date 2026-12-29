@@ -28,24 +28,27 @@ export class Business extends DurableObject {
   state() {
     const e = this.e, m = this.meta({}), s = e.s, l = local(e.now(), s.tz); e.tick();
     return { pack: s.pack, packs: Object.entries(PACKS).map(([id, p]) => ({ id, label: p.label })), business: s.business, owner: s.owner, now: `${e.when(e.now())}`, skipped: m.skip, ended: e.case(m.caseId).ended,
-      customer: e.msgs(m.caseId).map(x => ({ who: x.who, text: x.text, kind: x.kind, bookingId: x.bookingId, ...(x.kind === 'card' ? { lead: x.lead || '', card: card(e, x.bookingId) } : {}) })), held: e.bookings(b => b.caseId === m.caseId && b.status === 'held').map(b => b.id),
+      customer: e.msgs(m.caseId).map(x => ({ who: x.who, text: x.text, kind: x.kind, bookingId: x.bookingId, photo: x.photo, ...(x.kind === 'card' ? { lead: x.lead || '', card: card(e, x.bookingId) } : {}) })), held: e.bookings(b => b.caseId === m.caseId && b.status === 'held').map(b => b.id),
       page: { ...e.pack.page, area: s.area }, person: (({ name, phone, address }) => ({ name, phone, address }))(e.case(m.caseId)), need: s.need, hello: `Good ${l.min < 720 ? 'morning' : l.min < 1020 ? 'afternoon' : 'evening'}, ${s.owner}.`, date: new Date(l.date + 'T12:00Z').toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' }),
       helped: this.db.all('case').filter(c => c.turn).length, services: s.services.map(v => ({ name: v.name, price: priceText(v.price), minutes: v.minutes, note: v.note || '' })), hours: week(s.hours), extra: extras(e),
       customers: this.db.all('case').filter(c => c.name).map(c => ({ name: c.name, phone: c.phone, address: c.address, visits: e.bookings(b => b.caseId === c.id).map(b => `${b.serviceName}${b.start ? ', ' + e.when(b.start) : ''}: ${LABEL[b.status]}`) })), today: e.bookings(b => b.start && ['confirmed', 'awaiting_approval', 'held'].includes(b.status) && local(b.start, s.tz).date === l.date).map(b => b.id),
       ownerChat: e.msgs(OWNER).map(x => ({ who: x.who, text: x.text })), pending: (this.db.get('pending', 'now')?.list || []).map(x => x.d),
       approvals: e.bookings(b => b.status === 'awaiting_approval').map(b => ({ id: b.id, title: `${e.case(b.caseId).name}: ${b.serviceName}`, when: e.when(b.start), who: e.who(e.case(b.caseId)), until: e.when(b.holdUntil) })),
-      urgent: this.db.all('esc').filter(x => ['open', 'unfilled'].includes(x.status)).map(x => ({ id: x.id, status: x.status, step: x.step, on: x.step === 'owner' ? s.owner : s.backups[x.i].name, summary: x.summary, label: e.pack.urgent[x.type].label, who: e.who(e.case(x.caseId)), until: x.status === 'open' ? clock(local(x.deadline, s.tz).min) : '' })),
-      questions: this.db.all('question').filter(q => q.open).map(q => ({ id: q.id, q: q.q, who: e.who(e.case(q.caseId)) })),
+      urgent: this.db.all('esc').filter(x => ['open', 'unfilled'].includes(x.status)).map(x => ({ id: x.id, status: x.status, step: x.step, on: x.step === 'owner' ? s.owner : s.backups[x.i].name, summary: x.summary, label: e.pack.urgent[x.type]?.label || 'Urgent request', caseId: x.caseId, phone: e.case(x.caseId).phone, photos: e.photos(x.caseId).slice(-2), who: e.who(e.case(x.caseId)), until: x.status === 'open' ? clock(local(x.deadline, s.tz).min) : '' })),
+      questions: this.db.all('question').filter(q => q.open).map(q => ({ id: q.id, caseId: q.caseId, q: q.q, name: e.case(q.caseId).name, phone: e.case(q.caseId).phone, photos: e.photos(q.caseId).slice(-2), who: e.who(e.case(q.caseId)) })),
+      calls: this.db.all('call').filter(t => t.open).map(t => ({ id: t.id, who: e.who(e.case(t.caseId)), name: e.case(t.caseId).name || 'them', by: e.when(t.due), late: t.asked })),
       bookings: e.bookings().map(b => ({ id: b.id, title: b.serviceName, name: e.case(b.caseId)?.name || 'No name yet', when: b.start ? e.when(b.start) : 'No time set', at: b.start ? clock(local(b.start, s.tz).min) : '', day: b.start ? e.when(b.start).split(' at ')[0] : '', status: LABEL[b.status], raw: b.status })),
       log: this.db.all('log').filter(x => x.type !== 'tool').slice(-150).reverse().map(x => ({ at: e.when(x.at), who: x.who, type: x.type, text: x.text })),
       safety: e.pack.safety.map(k => ({ label: SAFETY[k].label, text: SAFETY[k].text, reviewed: SAFETY[k].reviewed })), left: Math.max(0, +(this.env.DAILY_LIMIT || 400) - (m.day === DAY() ? m.n : 0)) };
   }
+  photo(id) { return this.db.get('photo', id)?.data || null; }
   async act(b) {
-    const e = this.e, id = this.meta({}).caseId, text = String(b.text || '').trim().slice(0, 1500), needsAI = b.do === 'chat' || b.do === 'owner';
-    if (needsAI) { if (!text) return { error: 'Type a message first.' }; if (this.busy) return { error: 'Still answering the last message.' }; if (!this.env.ANTHROPIC_API_KEY) return { error: 'The ANTHROPIC_API_KEY secret is missing in Cloudflare.' }; if (!this.spend()) return { error: "Today's message limit is used up. It resets tonight." }; }
+    const e = this.e, id = this.meta({}).caseId, text = String(b.text || '').trim().slice(0, 1500), needsAI = b.do === 'chat' || b.do === 'owner' || b.do === 'photo';
+    if (b.do === 'photo' && (e.case(id).ended || !/^data:image\/jpeg;base64,[A-Za-z0-9+/=]{100,900000}$/.test(b.img || ''))) return { error: "I couldn't use that photo. Try another one, or a screenshot." };
+    if (needsAI) { if (!text && b.do !== 'photo') return { error: 'Type a message first.' }; if (this.busy) return { error: 'Still answering the last message.' }; if (!this.env.ANTHROPIC_API_KEY) return { error: 'The ANTHROPIC_API_KEY secret is missing in Cloudflare.' }; if (!this.spend()) return { error: "Today's message limit is used up. It resets tonight." }; }
     let err; const u = { in: 0, out: 0, hit: 0, calls: 0 }, model = MODELS[b.model] ? b.model : 'claude-haiku-5-5';
     try {
-      if (needsAI) { this.busy = true; await (b.do === 'chat' ? customerTurn(e, id, text, claude(this.env, model, u)) : ownerTurn(e, text, claude(this.env, model, u))); }
+      if (needsAI) { this.busy = true; let more; if (b.do === 'photo') { const p = this.db.put('photo', { id: e.id('P'), data: b.img.split(',')[1] }); more = { photo: p.id }; } await (b.do === 'photo' ? customerTurn(e, id, text || '(Sent a photo)', claude(this.env, model, u), more) : b.do === 'chat' ? customerTurn(e, id, text, claude(this.env, model, u)) : ownerTurn(e, text, claude(this.env, model, u))); }
       else if (b.do === 'openings') { const v = e.service(b.service), days = {}; if (!v) return { error: 'That service is no longer offered.' }; for (const t of e.openings(v, null, 200, 14)) { const s = e.slot(t), d = s.say.split(' at ')[0]; (days[d] ||= []).push({ start: s.start, at: s.say.split(' at ')[1] }); } return { days: Object.entries(days).slice(0, 6) }; }
       else if (b.do === 'book') { const v = e.service(b.service), t = e.parse(b.start); if (!v || !t) return { error: 'Pick a time first.' }; const d = {}; for (const k of e.s.need) d[k] = String(b[k] || '').trim(); const miss = Object.keys(d).filter(k => !d[k]); if (miss.length) return { error: `Please add your ${miss.join(', ')}.` }; if (e.case(id).ended) return { error: 'This chat has ended.' };
         e.heard(id, `I'd like ${v.name.toLowerCase()} ${e.when(t)}.`); const r = e.details(id, d); if (r.phone_problem) { e.say(id, "I think a digit might be missing from that phone number. Can you check it for me?"); } else { const h = e.hold(id, v.name, b.start); if (h.error) e.say(id, `${h.error}${h.other_openings?.length ? ` I do have ${h.other_openings.slice(0, 3).map(x => x.say).join(', ')}.` : ''} Want one of those instead?`); } }
@@ -53,8 +56,9 @@ export class Business extends DurableObject {
       else if (b.do === 'release') e.cancel(id, b.id);
       else if (b.do === 'yes') ownerYes(e); else if (b.do === 'no') ownerNo(e);
       else if (b.do === 'decide') err = e.decide(b.id, !!b.yes).error; else if (b.do === 'complete') err = e.complete(b.id).error; else if (b.do === 'cancel') err = e.cancel(null, b.id, 'owner').error;
-      else if (b.do === 'accept') { const t = e.now() + 3600000, r = Math.ceil(t / 900000) * 900000; err = e.accept(b.id, e.slot(r).start).error; } else if (b.do === 'decline') err = e.decline(b.id).error;
-      else if (b.do === 'answered') { const q = this.db.get('question', b.id); if (q) { q.open = false; this.db.put('question', q); e.log('question_closed', 'Owner handled a customer question', 'owner'); } }
+      else if (b.do === 'accept') { const t = e.now() + Math.min(1440, Math.max(15, +b.minutes || 60)) * 60000, r = Math.ceil(t / 900000) * 900000; err = e.accept(b.id, e.slot(r).start).error; } else if (b.do === 'decline') err = e.decline(b.id).error;
+      else if (b.do === 'call') err = e.promiseCall(b.id, +b.minutes).error; else if (b.do === 'relay') err = e.relay(b.id, b.text, !!b.teach).error; else if (b.do === 'called') err = e.callResult(b.id, !!b.yes).error;
+      else if (b.do === 'talked') { err = e.talked(b.id).error; }
       else if (b.do === 'skip') { this.meta({ skip: this.meta({}).skip + Math.min(1440, Math.max(1, +b.minutes || 0)) * 60000 }); e.log('demo', `Test clock moved ahead ${+b.minutes} minutes`, 'app'); e.tick(); }
       else if (b.do === 'customer') this.meta({ caseId: e.newCase().id }); else if (b.do === 'reset') this.start(b.pack);
     } catch (x) { err = x.message; } finally { this.busy = false; }
@@ -75,12 +79,13 @@ const json = (o, status = 200) => new Response(JSON.stringify(o), { status, head
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
-    if (!url.pathname.startsWith('/api/')) return url.pathname === '/' ? new Response(PAGE, { headers: { 'content-type': 'text/html;charset=utf-8', 'x-robots-tag': 'noindex', 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'" } }) : new Response('Not found', { status: 404 });
+    if (!url.pathname.startsWith('/api/')) return url.pathname === '/' ? new Response(PAGE, { headers: { 'content-type': 'text/html;charset=utf-8', 'x-robots-tag': 'noindex', 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'" } }) : new Response('Not found', { status: 404 });
     const code = (req.headers.get('x-code') || '').trim(), codes = (env.INVITE_CODES || '').split(',').map(x => x.trim()).filter(x => x.length >= 8);
     if (!codes.length) return json({ error: 'The INVITE_CODES secret is missing in Cloudflare. Each code needs at least 8 characters.' }, 500); if (!codes.includes(code)) return json({ error: "That code wasn't recognized." }, 401);
     const mine = env.BUSINESS.get(env.BUSINESS.idFromName('biz:' + code));
     try {
       if (url.pathname === '/api/state') return json(await mine.state());
+      if (url.pathname === '/api/photo') { const d = await mine.photo(url.searchParams.get('id') || ''); return json(d ? { data: d } : { error: 'Not found' }, d ? 200 : 404); }
       if (url.pathname === '/api/tests') return json({ models: Object.entries(MODELS).map(([id, m]) => ({ id, name: m.name })), tests: TESTS.map(t => ({ id: t.id, say: t.say, want: t.want, must: !!t.must, pack: t.pack || 'plumbing' })) });
       if (req.method !== 'POST') return json({ error: 'Not found' }, 404); const b = await req.json();
       if (url.pathname === '/api/act') return json(await mine.act(b));

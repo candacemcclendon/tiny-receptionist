@@ -27,7 +27,8 @@ export const PACKS = {
     urgent: {
       flooding: { label: 'Water flowing or spreading', steps: "If you can reach it safely, turn off the main water valve. It's usually near the water meter or where the pipe comes into the building. Stay out of water that's near outlets, appliances or a breaker box." },
       sewage: { label: 'Sewage backing up', steps: "Please stop using water in the building, including toilets and washing machines, and keep people and pets away from the sewage." },
-      no_water: { label: 'No water in the home', steps: "It's worth checking whether your neighbors have water. If they don't, your water utility can tell you about an outage." } },
+      no_water: { label: 'No water in the home', steps: "It's worth checking whether your neighbors have water. If they don't, your water utility can tell you about an outage." },
+      same_day: { label: 'Wants someone today' } },
     ask: 'What is happening, where in the home, and whether the water is off. A photo helps if they can take one safely.',
     never: 'Never explain how to do a plumbing repair. Shutting off water is as far as you go.' },
 
@@ -42,10 +43,12 @@ export const PACKS = {
         { id: 'new', name: 'New system quote', price: { type: 'quote' }, minutes: 60 }] },
     safety: ['carbon_monoxide', 'gas', 'electrical', ...COMMON_SAFETY],
     urgent: {
+      stuck_on: { label: "Heat or air stuck on and won't shut off", steps: "Try turning the system off at the thermostat. If it keeps running, you can switch off its breaker, but only if you can reach the panel safely. Open some windows, drink water, and go somewhere cooler if anyone starts to feel sick." },
       no_heat: { label: 'No heat in cold weather', steps: "While you wait, never use an oven, a grill or an indoor generator for heat. If it gets too cold for anyone in the home, please go somewhere warm." },
       no_cooling: { label: 'No cooling in dangerous heat', steps: "While you wait, drink water and go somewhere cool if anyone starts to feel unwell. If someone is confused or faints, call 911." },
       burning_smell: { label: 'Burning smell from the unit, no smoke', steps: "Please turn the system off at the thermostat. If the smell gets stronger or you see smoke, get everyone out and call 911 from outside." },
-      water_leak: { label: 'Unit leaking into the ceiling or near electric', steps: "Please turn the system off at the thermostat, and stay clear of water near anything electric." } },
+      water_leak: { label: 'Unit leaking into the ceiling or near electric', steps: "Please turn the system off at the thermostat, and stay clear of water near anything electric." },
+      same_day: { label: 'Wants someone today' } },
     ask: 'Whether it is heating or cooling, what is happening, and whether a baby, an older adult or anyone with a medical condition is in the home. An outage with someone at risk is urgent.',
     never: 'Never explain how to open the unit, add refrigerant or do a repair.' },
 
@@ -57,7 +60,7 @@ export const PACKS = {
         { id: 'press', name: 'Silk press', price: { type: 'from', amount: 85 }, minutes: 90 },
         { id: 'braids', name: 'Braids', price: { type: 'from', amount: 180 }, minutes: 240, approval: 'manual' },
         { id: 'trim', name: 'Trim', price: { type: 'exact', amount: 35 }, minutes: 30 }] },
-    safety: COMMON_SAFETY, urgent: {},
+    safety: COMMON_SAFETY, urgent: { same_day: { label: 'Wants someone today' } },
     ask: 'Hair length, last color or chemical service, and a photo of the style they want.',
     never: 'Never advise on mixing or applying chemicals.' }
 };
